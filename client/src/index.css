@@ -1,0 +1,239 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* MANDATORY: Apply color-scheme to :root for viewport-wide theming and reflect meta override */
+:root {
+  --brand-accent-light: #d95800;
+  --brand-accent-dark: #ff7518;
+  --accent-color: var(--brand-accent-light);
+  --scrollbar-track-light: #f1efed;
+  --scrollbar-track-dark: #161514;
+  --scrollbar-thumb-light: #726c69;
+  --scrollbar-thumb-dark: #9c9692;
+  --scrollbar-track: var(--scrollbar-track-light);
+  --scrollbar-thumb: var(--scrollbar-thumb-light);
+
+  /* Fallback for browsers without light-dark() support */
+  @media (prefers-color-scheme: dark) {
+    --accent-color: var(--brand-accent-dark);
+    --scrollbar-track: var(--scrollbar-track-dark);
+    --scrollbar-thumb: var(--scrollbar-thumb-dark);
+  }
+
+  @supports (color: light-dark(white, black)) {
+    --accent-color: light-dark(var(--brand-accent-light), var(--brand-accent-dark));
+    --scrollbar-track: light-dark(var(--scrollbar-track-light), var(--scrollbar-track-dark));
+    --scrollbar-thumb: light-dark(var(--scrollbar-thumb-light), var(--scrollbar-thumb-dark));
+  }
+
+  color-scheme: light dark;
+  accent-color: var(--accent-color);
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+}
+
+/* Legacy fallback for WebKit/Blink browsers without scrollbar-color */
+@supports not (scrollbar-color: auto) {
+  *::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  *::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 5px;
+  }
+  *::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+}
+
+/* MANDATORY: Prevent scroll chaining under native modal dialogs */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background-color: rgba(22, 21, 20, 0.65);
+  backdrop-filter: blur(2px);
+}
+
+/* Responsive & Sortable Table Wrapper (modern-web-guidance: responsive-table, sortable-table) */
+.table-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  container-type: inline-size;
+}
+
+.table-wrapper table {
+  border-collapse: separate;
+  border-spacing: 0;
+  min-inline-size: 920px;
+}
+
+.table-wrapper thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+}
+
+.table-wrapper tbody th[scope="row"] {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 1;
+}
+
+.table-wrapper th:has(> button) {
+  padding: 0;
+}
+
+/* Calm, readable base typography & balanced text wrapping */
+@layer base {
+  body {
+    line-height: 1.5;
+    text-align: start;
+    overflow-wrap: break-word;
+  }
+
+  h1,
+  h2,
+  h3,
+  th {
+    text-wrap: balance;
+  }
+
+  p {
+    text-wrap: pretty;
+  }
+
+  :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid #d95800;
+    outline-offset: 2px;
+  }
+
+  .dark :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline-color: #ff9038;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    :where(button:not(:disabled)) {
+      transition: background-color 150ms ease-out, border-color 150ms ease-out,
+        color 150ms ease-out, box-shadow 150ms ease-out, scale 120ms ease-out;
+    }
+
+    :where(button:not(:disabled)):active {
+      scale: 0.985;
+    }
+  }
+}
+
+/* Reusable human UI surfaces & controls */
+@layer components {
+  .surface-card {
+    @apply bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800/90 shadow-[0_1px_2px_rgba(22,21,20,0.04)];
+  }
+
+  /* Subtle, tasteful colored card accents for KPI & highlight surfaces */
+  .card-tint-brand {
+    @apply rounded-2xl border border-brand-200/80 dark:border-brand-900/60 border-t-[3px] border-t-brand-500 bg-gradient-to-br from-brand-50/90 via-white to-white dark:from-brand-950/35 dark:via-slate-900 dark:to-slate-900 shadow-[0_1px_2px_rgba(22,21,20,0.04)];
+  }
+
+  .card-tint-emerald {
+    @apply rounded-2xl border border-emerald-200/80 dark:border-emerald-900/60 border-t-[3px] border-t-emerald-500 bg-gradient-to-br from-emerald-50/85 via-white to-white dark:from-emerald-950/30 dark:via-slate-900 dark:to-slate-900 shadow-[0_1px_2px_rgba(22,21,20,0.04)];
+  }
+
+  .card-tint-sky {
+    @apply rounded-2xl border border-sky-200/80 dark:border-sky-900/60 border-t-[3px] border-t-sky-500 bg-gradient-to-br from-sky-50/85 via-white to-white dark:from-sky-950/30 dark:via-slate-900 dark:to-slate-900 shadow-[0_1px_2px_rgba(22,21,20,0.04)];
+  }
+
+  .card-tint-violet {
+    @apply rounded-2xl border border-violet-200/80 dark:border-violet-900/60 border-t-[3px] border-t-violet-500 bg-gradient-to-br from-violet-50/85 via-white to-white dark:from-violet-950/30 dark:via-slate-900 dark:to-slate-900 shadow-[0_1px_2px_rgba(22,21,20,0.04)];
+  }
+
+  .card-tint-amber {
+    @apply rounded-2xl border border-amber-200/80 dark:border-amber-900/60 border-t-[3px] border-t-amber-500 bg-gradient-to-br from-amber-50/85 via-white to-white dark:from-amber-950/30 dark:via-slate-900 dark:to-slate-900 shadow-[0_1px_2px_rgba(22,21,20,0.04)];
+  }
+
+  /* Primary ODG Orange CTA buttons: #FF7518 fill + deep charcoal ink (6.6:1) */
+  .btn-brand {
+    @apply bg-brand-500 hover:bg-brand-400 text-slate-950 border border-brand-700/35 shadow-sm hover:shadow disabled:opacity-50;
+  }
+
+  .btn-secondary {
+    @apply bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 disabled:opacity-50;
+  }
+
+  .input-field {
+    @apply w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 focus:outline-none transition-colors;
+  }
+
+  .field-label {
+    @apply block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5;
+  }
+
+  .kanban-scroller {
+    scroll-snap-type: x proximity;
+  }
+
+  .kanban-scroller > * {
+    scroll-snap-align: start;
+  }
+}
+
+/* Stronger, accessible light-mode text contrast for secondary/caption text */
+html:not(.dark) :is(main, header, dialog) .text-slate-400 {
+  color: #5c5753;
+}
+
+html:not(.dark) :is(main, header, dialog) .text-slate-500 {
+  color: #4b4744;
+}
+
+html:not(.dark) :is(main, header, dialog) .text-slate-600 {
+  color: #3a3735;
+}
+
+html:not(.dark) .input-field::placeholder {
+  color: #6b6561;
+}
+
+/* Popover trigger-origin reveal animation */
+.popover-enter {
+  transform-origin: top right;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .popover-enter {
+    animation: popover-in 160ms ease-out both;
+  }
+}
+
+@keyframes popover-in {
+  from {
+    opacity: 0;
+    scale: 0.96;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+  }
+}
+
+@media (forced-colors: active) {
+  .btn-brand {
+    border: 1px solid ButtonText;
+  }
+
+  :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid CanvasText;
+  }
+}

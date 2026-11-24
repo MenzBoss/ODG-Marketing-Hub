@@ -1,0 +1,47 @@
+version: '3.9'
+
+services:
+  mongodb:
+    image: mongo:7.0
+    container_name: odg-mongodb
+    restart: unless-stopped
+    ports:
+      - '27017:27017'
+    volumes:
+      - mongo_data:/data/db
+
+  server:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    container_name: odg-server
+    restart: unless-stopped
+    ports:
+      - '5000:5000'
+    environment:
+      NODE_ENV: production
+      PORT: 5000
+      MONGODB_URI: mongodb://mongodb:27017/odg_marketing_hub
+      USE_IN_MEMORY_DB_FALLBACK: 'false'
+      CLIENT_URL: http://localhost:8080
+      JWT_ACCESS_SECRET: change_this_access_secret_in_production_2026
+      JWT_REFRESH_SECRET: change_this_refresh_secret_in_production_2026
+      DEFAULT_CURRENCY_CODE: USD
+      DEFAULT_CURRENCY_SYMBOL: $
+      DEFAULT_TIMEZONE: UTC
+    depends_on:
+      - mongodb
+
+  client:
+    build:
+      context: ./client
+      dockerfile: Dockerfile
+    container_name: odg-client
+    restart: unless-stopped
+    ports:
+      - '8080:80'
+    depends_on:
+      - server
+
+volumes:
+  mongo_data:

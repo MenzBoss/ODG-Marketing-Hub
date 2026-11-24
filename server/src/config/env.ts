@@ -1,0 +1,25 @@
+import dotenv from 'dotenv';
+import path from 'path';
+import { z } from 'zod';
+
+dotenv.config({ path: path.resolve(__dirname, '../../.env') });
+
+const envSchema = z.object({
+  NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
+  PORT: z.coerce.number().default(5050),
+  MONGODB_URI: z.string().default('mongodb://127.0.0.1:27017/odg_marketing_hub'),
+  USE_IN_MEMORY_DB_FALLBACK: z
+    .string()
+    .default('true')
+    .transform((v) => v === 'true'),
+  CLIENT_URL: z.string().default('http://localhost:5173'),
+  JWT_ACCESS_SECRET: z.string().min(10).default('odg_super_secret_access_key_change_in_production_2026'),
+  JWT_REFRESH_SECRET: z.string().min(10).default('odg_super_secret_refresh_key_change_in_production_2026'),
+  JWT_ACCESS_EXPIRES_IN: z.string().default('15m'),
+  JWT_REFRESH_EXPIRES_IN: z.string().default('7d'),
+  DEFAULT_CURRENCY_CODE: z.string().default('GHS'),
+  DEFAULT_CURRENCY_SYMBOL: z.string().default('₵'),
+  DEFAULT_TIMEZONE: z.string().default('UTC'),
+});
+
+export const env = envSchema.parse(process.env);
