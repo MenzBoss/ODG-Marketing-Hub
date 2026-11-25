@@ -96,6 +96,10 @@ export class ActivityService {
   }
 
   static async listActivitiesForLead(leadId: string) {
+    const leadExists = await Lead.exists({ _id: leadId, isDeleted: false });
+    if (!leadExists) {
+      throw new AppError('Lead not found.', 404);
+    }
     return Activity.find({ lead: leadId })
       .populate('performedBy', 'name email role')
       .sort({ performedAt: -1, createdAt: -1 })
@@ -260,16 +264,22 @@ export class ActivityService {
       throw new AppError('Follow-up task not found.', 404);
     }
 
+    const activeLead = await Lead.exists({ _id: followUp.lead, isDeleted: false });
+    if (!activeLead) {
+      throw new AppError('Associated lead is no longer active.', 404);
+    }
+
     if (actorRole === 'officer' && String(followUp.assignedTo) !== String(actorUserId)) {
       throw new AppError('Officers can only update their own assigned follow-up tasks.', 403);
     }
 
+    const prevStatus = followUp.status;
     followUp.status = input.status;
     followUp.outcomeNote = input.outcomeNote || followUp.outcomeNote;
     followUp.completedAt = input.status === 'completed' ? new Date() : null;
     await followUp.save();
 
-    if (input.status === 'completed') {
+    if (input.status === 'completed' && prevStatus !== 'completed') {
       const now = new Date();
       await Activity.create({
         lead: followUp.lead,
@@ -282,6 +292,16 @@ export class ActivityService {
       await Lead.findByIdAndUpdate(followUp.lead, {
         $set: { lastContactAt: now },
       });
+    }
+
+    if (input.status === 'completed' || input.status === 'cancelled') {
+      await Notification.updateMany(
+        {
+          sourceKey: new RegExp(`^followup:(overdue|today):${followUp._id}:`),
+          isDismissed: { $ne: true },
+        },
+        { $set: { isRead: true, isDismissed: true } }
+      );
     }
 
     await this.syncLeadNextFollowUp(String(followUp.lead));

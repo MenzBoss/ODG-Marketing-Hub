@@ -34,5 +34,6 @@ router.patch(
   validateRequest({ body: toggleUserStatusSchema }),
   UserController.toggleStatus
 );
+router.delete('/:id', authorizeRoles('admin'), UserController.deleteUser);
 
 export default router;

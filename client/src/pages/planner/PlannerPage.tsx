@@ -257,7 +257,9 @@ export const PlannerPage: React.FC = () => {
 
   const openCreateModal = (presetType: PlannerItemType, presetDate?: Date) => {
     const activeChannels = channels.filter((c) => c.status === 'active');
-    const targetDate = presetDate || new Date();
+    const now = new Date();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const targetDate = presetDate && presetDate >= todayStart ? presetDate : now;
     setEditingItem(null);
     setItemType(presetType);
     setTitle('');
@@ -306,6 +308,20 @@ export const PlannerPage: React.FC = () => {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    const todayStr = toLocalDateInput(new Date());
+    const originalDayStr = editingItem
+      ? toLocalDateInput(new Date(editingItem.scheduledAt))
+      : null;
+
+    if (dateVal < todayStr && (!editingItem || dateVal !== originalDayStr)) {
+      showToast(
+        'Past date not allowed',
+        'error',
+        'Please pick today or a future date to schedule this item.'
+      );
+      return;
+    }
+
     setSaving(true);
     try {
       const startIso = new Date(`${dateVal}T${startTimeVal || '09:00'}:00`).toISOString();
@@ -313,6 +329,12 @@ export const PlannerPage: React.FC = () => {
         itemType === 'meeting' && endTimeVal
           ? new Date(`${dateVal}T${endTimeVal}:00`).toISOString()
           : null;
+
+      if (endIso && new Date(endIso) < new Date(startIso)) {
+        showToast('Invalid meeting time', 'error', 'End time must be after start time.');
+        setSaving(false);
+        return;
+      }
 
       const payload: Record<string, unknown> = {
         itemType,
@@ -380,6 +402,7 @@ export const PlannerPage: React.FC = () => {
   };
 
   const handleDelete = async (item: PlannerItem) => {
+    if (!window.confirm(`Delete "${item.title}" from Planner?`)) return;
     try {
       await apiClient.delete(`/planner/${item._id}`);
       showToast('Removed from planner', 'info', `${item.title} deleted.`);
@@ -678,13 +701,16 @@ export const PlannerPage: React.FC = () => {
                 {calendarDays.map((cell) => {
                   const dayItems = itemsByDay.get(cell.key) || [];
                   const isToday = cell.key === todayKey;
+                  const isPastDay = cell.key < todayKey;
 
                   return (
                     <div
                       key={cell.key}
                       className={`min-h-[116px] p-2 flex flex-col gap-1.5 group transition-colors ${
                         cell.inCurrentMonth
-                          ? 'bg-white dark:bg-slate-900'
+                          ? isPastDay
+                            ? 'bg-slate-50/50 dark:bg-slate-900/60'
+                            : 'bg-white dark:bg-slate-900'
                           : 'bg-slate-50/60 dark:bg-slate-950/50 opacity-55'
                       }`}
                     >
@@ -693,13 +719,15 @@ export const PlannerPage: React.FC = () => {
                           className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-xs font-semibold tabular-nums ${
                             isToday
                               ? 'bg-brand-500 text-slate-950 font-bold'
+                              : isPastDay
+                              ? 'text-slate-400 dark:text-slate-500'
                               : 'text-slate-700 dark:text-slate-300'
                           }`}
                         >
                           {cell.date.getDate()}
                         </span>
 
-                        {canCreate && (
+                        {canCreate && !isPastDay && (
                           <button
                             type="button"
                             onClick={() => openCreateModal('content', cell.date)}
@@ -1178,6 +1206,12 @@ export const PlannerPage: React.FC = () => {
               <input
                 type="date"
                 required
+                min={
+                  !editingItem ||
+                  toLocalDateInput(new Date(editingItem.scheduledAt)) >= todayKey
+                    ? todayKey
+                    : undefined
+                }
                 value={dateVal}
                 onChange={(e) => setDateVal(e.target.value)}
                 className="input-field"
@@ -1217,15 +1251,26 @@ export const PlannerPage: React.FC = () => {
                   <label className="field-label">Channel</label>
                   <select
                     value={channelId}
-                    onChange={(e) => setChannelId(e.target.value)}
+                    onChange={(e) => {
+                      const nextChannel = e.target.value;
+                      setChannelId(nextChannel);
+                      if (campaignId) {
+                        const matched = campaigns.find((c) => c._id === campaignId);
+                        if (matched && matched.channel?._id !== nextChannel) {
+                          setCampaignId('');
+                        }
+                      }
+                    }}
                     className="input-field"
                   >
                     <option value="">Select channel...</option>
-                    {channels.map((ch) => (
-                      <option key={ch._id} value={ch._id}>
-                        {ch.name}
-                      </option>
-                    ))}
+                    {channels
+                      .filter((ch) => ch.status === 'active' || ch._id === channelId)
+                      .map((ch) => (
+                        <option key={ch._id} value={ch._id}>
+                          {ch.name}
+                        </option>
+                      ))}
                   </select>
                 </div>
 
@@ -1254,11 +1299,13 @@ export const PlannerPage: React.FC = () => {
                     className="input-field"
                   >
                     <option value="">None / Organic</option>
-                    {campaigns.map((c) => (
-                      <option key={c._id} value={c._id}>
-                        {c.name}
-                      </option>
-                    ))}
+                    {campaigns
+                      .filter((c) => !channelId || c.channel?._id === channelId || c._id === campaignId)
+                      .map((c) => (
+                        <option key={c._id} value={c._id}>
+                          {c.name}
+                        </option>
+                      ))}
                   </select>
                 </div>
 

@@ -9,8 +9,64 @@ import {
   verifyRefreshToken,
   JwtPayload,
 } from '../utils/jwt';
+import { NotificationService } from './notification.service';
+
+function hashRefreshToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function verifyRefreshTokenHash(token: string, storedHash: string): boolean {
+  const incomingHash = hashRefreshToken(token);
+  const incomingBuf = Buffer.from(incomingHash, 'utf8');
+  const storedBuf = Buffer.from(storedHash, 'utf8');
+  if (incomingBuf.length !== storedBuf.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(incomingBuf, storedBuf);
+}
 
 export class AuthService {
+  static async register(data: {
+    name: string;
+    email: string;
+    phone?: string;
+    password: string;
+  }) {
+    const normalizedEmail = data.email.toLowerCase().trim();
+    const existing = await User.findOne({ email: normalizedEmail }).lean();
+    if (existing) {
+      throw new AppError(
+        'An account with this email already exists. Please sign in instead.',
+        409
+      );
+    }
+
+    const passwordHash = await bcrypt.hash(data.password, 12);
+    const user = new User({
+      name: data.name.trim(),
+      email: normalizedEmail,
+      phone: data.phone?.trim() || undefined,
+      passwordHash,
+      role: 'officer',
+      isActive: false,
+      approvalStatus: 'pending',
+    });
+
+    await user.save();
+
+    await NotificationService.notifyNewUserRegistered({
+      _id: user._id,
+      name: user.name,
+      email: user.email,
+      role: user.role,
+    });
+
+    return {
+      user: user.toJSON(),
+      pendingApproval: true,
+    };
+  }
+
   static async login(email: string, password: string) {
     const user = await User.findOne({ email: email.toLowerCase().trim() }).select(
       '+passwordHash +refreshTokenHash'
@@ -20,13 +76,20 @@ export class AuthService {
       throw new AppError('Invalid email or password.', 401);
     }
 
-    if (!user.isActive) {
-      throw new AppError('Your account has been deactivated. Please contact an administrator.', 403);
-    }
-
     const isMatch = await user.comparePassword(password);
     if (!isMatch) {
       throw new AppError('Invalid email or password.', 401);
+    }
+
+    if (user.approvalStatus === 'pending') {
+      throw new AppError(
+        'Your account is pending administrator approval. Please try signing in once an admin approves your access.',
+        403
+      );
+    }
+
+    if (!user.isActive) {
+      throw new AppError('Your account has been deactivated. Please contact an administrator.', 403);
     }
 
     const payload: JwtPayload = {
@@ -38,7 +101,7 @@ export class AuthService {
     const accessToken = signAccessToken(payload);
     const refreshToken = signRefreshToken(payload);
 
-    user.refreshTokenHash = await bcrypt.hash(refreshToken, 10);
+    user.refreshTokenHash = hashRefreshToken(refreshToken);
     user.lastLoginAt = new Date();
     await user.save();
 
@@ -66,7 +129,7 @@ export class AuthService {
       throw new AppError('Session expired. Please log in again.', 401);
     }
 
-    const isValidToken = await bcrypt.compare(refreshToken, user.refreshTokenHash);
+    const isValidToken = verifyRefreshTokenHash(refreshToken, user.refreshTokenHash);
     if (!isValidToken) {
       throw new AppError('Invalid refresh session.', 401);
     }
@@ -80,7 +143,7 @@ export class AuthService {
     const newAccessToken = signAccessToken(payload);
     const newRefreshToken = signRefreshToken(payload);
 
-    user.refreshTokenHash = await bcrypt.hash(newRefreshToken, 10);
+    user.refreshTokenHash = hashRefreshToken(newRefreshToken);
     await user.save();
 
     return {
@@ -124,6 +187,7 @@ export class AuthService {
     const user = await User.findOne({
       resetPasswordToken: hashedToken,
       resetPasswordExpires: { $gt: new Date() },
+      isActive: true,
     }).select('+passwordHash +resetPasswordToken +resetPasswordExpires');
 
     if (!user) {

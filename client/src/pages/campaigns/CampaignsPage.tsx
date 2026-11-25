@@ -83,9 +83,10 @@ export const CampaignsPage: React.FC = () => {
   }, [fetchData]);
 
   const openCreateModal = () => {
+    const activeChannels = channels.filter((c) => c.status === 'active');
     setEditing(null);
     setName('');
-    setChannelId(channels[0]?._id || '');
+    setChannelId(activeChannels[0]?._id || channels[0]?._id || '');
     setObjective('');
     setStartDate(new Date().toISOString().slice(0, 10));
     setEndDate('');
@@ -177,8 +178,26 @@ export const CampaignsPage: React.FC = () => {
     }
   };
 
+  const handleDeleteCampaign = async (camp: Campaign) => {
+    if (
+      !window.confirm(
+        `Delete campaign "${camp.name}"? Its spend logs will be removed and linked leads will be unlinked (leads themselves will not be deleted).`
+      )
+    ) {
+      return;
+    }
+    try {
+      await apiClient.delete(`/campaigns/${camp._id}`);
+      showToast('Campaign deleted', 'info', `"${camp.name}" was removed.`);
+      fetchData();
+    } catch (err) {
+      showToast('Failed to delete campaign', 'error', getErrorMessage(err));
+    }
+  };
+
   const handleDeleteSpend = async (spendId: string) => {
     if (!selectedCampaign) return;
+    if (!window.confirm('Delete this spend entry permanently?')) return;
     try {
       await apiClient.delete(`/campaigns/${selectedCampaign._id}/spend/${spendId}`);
       setSpendHistory((prev) => prev.filter((s) => s._id !== spendId));
@@ -357,14 +376,26 @@ export const CampaignsPage: React.FC = () => {
                         </button>
                       )}
                       {canManageCampaigns && (
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(camp)}
-                          aria-label={`Edit ${camp.name}`}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-brand-600 hover:bg-slate-100 dark:hover:bg-slate-800"
-                        >
-                          <Edit3 className="w-4 h-4" />
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(camp)}
+                            aria-label={`Edit ${camp.name}`}
+                            title="Edit campaign"
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-brand-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteCampaign(camp)}
+                            aria-label={`Delete ${camp.name}`}
+                            title="Delete campaign"
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </>
                       )}
                     </div>
                   </div>
@@ -472,11 +503,13 @@ export const CampaignsPage: React.FC = () => {
                 className="input-field"
               >
                 <option value="">Select channel...</option>
-                {channels.map((ch) => (
-                  <option key={ch._id} value={ch._id}>
-                    {ch.name} ({ch.category})
-                  </option>
-                ))}
+                {channels
+                  .filter((ch) => ch.status === 'active' || ch._id === channelId)
+                  .map((ch) => (
+                    <option key={ch._id} value={ch._id}>
+                      {ch.name} ({ch.category})
+                    </option>
+                  ))}
               </select>
             </div>
 
@@ -536,6 +569,7 @@ export const CampaignsPage: React.FC = () => {
               <label className="field-label">End date</label>
               <input
                 type="date"
+                min={startDate || undefined}
                 value={endDate}
                 onChange={(e) => setEndDate(e.target.value)}
                 className="input-field"

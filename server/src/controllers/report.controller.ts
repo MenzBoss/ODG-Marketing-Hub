@@ -18,12 +18,34 @@ export class ReportController {
   static async exportReport(req: Request, res: Response, next: NextFunction) {
     try {
       const reportType = req.params.reportType as ReportType;
-      const format = String(req.query.format || 'pdf').toLowerCase();
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const mergedParams = { ...req.query, ...body };
+      const format = String(mergedParams.format || 'pdf').toLowerCase();
 
-      const payload = await ReportService.generateReport(reportType, req.query as any);
+      const rawViewMode = String(mergedParams.viewMode || 'both').toLowerCase();
+      const viewMode: 'both' | 'charts' | 'table' =
+        rawViewMode === 'charts' || rawViewMode === 'table' ? rawViewMode : 'both';
+
+      const chartImages = Array.isArray(body.chartImages)
+        ? body.chartImages
+            .slice(0, 4)
+            .filter(
+              (c: any) =>
+                c &&
+                typeof c.imageDataUrl === 'string' &&
+                c.imageDataUrl.startsWith('data:image/png;base64,')
+            )
+            .map((c: any) => ({
+              title: typeof c.title === 'string' ? c.title.slice(0, 120) : 'Chart',
+              subtitle: typeof c.subtitle === 'string' ? c.subtitle.slice(0, 180) : undefined,
+              imageDataUrl: c.imageDataUrl as string,
+            }))
+        : undefined;
+
+      const payload = await ReportService.generateReport(reportType, mergedParams as any);
 
       if (format === 'pdf') {
-        await ExportService.streamPdf(payload, res);
+        await ExportService.streamPdf(payload, res, { viewMode, chartImages });
         return;
       }
       if (format === 'xlsx' || format === 'excel') {

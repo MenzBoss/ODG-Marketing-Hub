@@ -73,6 +73,10 @@ export const SettingsPage: React.FC = () => {
   };
 
   const removeServiceType = (srv: string) => {
+    if (serviceTypes.length <= 1) {
+      showToast('Cannot remove', 'error', 'At least one service type must remain.');
+      return;
+    }
     setServiceTypes((prev) => prev.filter((s) => s !== srv));
   };
 
@@ -84,6 +88,10 @@ export const SettingsPage: React.FC = () => {
   };
 
   const removeLossReason = (reason: string) => {
+    if (lossReasons.length <= 1) {
+      showToast('Cannot remove', 'error', 'At least one loss reason must remain.');
+      return;
+    }
     setLossReasons((prev) => prev.filter((r) => r !== reason));
   };
 

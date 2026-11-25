@@ -2,6 +2,7 @@ import mongoose, { Document, Schema } from 'mongoose';
 import bcrypt from 'bcryptjs';
 
 export type UserRole = 'admin' | 'manager' | 'officer' | 'viewer';
+export type UserApprovalStatus = 'approved' | 'pending';
 
 export interface IUser extends Document {
   _id: mongoose.Types.ObjectId;
@@ -11,6 +12,7 @@ export interface IUser extends Document {
   passwordHash: string;
   role: UserRole;
   isActive: boolean;
+  approvalStatus: UserApprovalStatus;
   avatarUrl?: string;
   lastLoginAt?: Date;
   refreshTokenHash?: string | null;
@@ -55,6 +57,12 @@ const userSchema = new Schema<IUser>(
     isActive: {
       type: Boolean,
       default: true,
+      index: true,
+    },
+    approvalStatus: {
+      type: String,
+      enum: ['approved', 'pending'],
+      default: 'approved',
       index: true,
     },
     avatarUrl: {

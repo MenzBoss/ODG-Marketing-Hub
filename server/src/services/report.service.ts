@@ -424,7 +424,7 @@ export class ReportService {
     officerFilter?: string
   ): Promise<ReportPayload> {
     const userFilter: Record<string, any> = {
-      role: { $in: ['officer', 'manager'] },
+      role: { $in: ['admin', 'manager', 'officer'] },
     };
     if (officerFilter && mongoose.Types.ObjectId.isValid(officerFilter)) {
       userFilter._id = new mongoose.Types.ObjectId(officerFilter);
@@ -541,7 +541,7 @@ export class ReportService {
         },
         {
           label: 'Total Team Revenue',
-          value: `${sym}${rows.reduce((s, r) => s + r.revenueWon, 0).toLocaleString()}`,
+          value: `${sym}${round2(rows.reduce((s, r) => s + r.revenueWon, 0)).toLocaleString()}`,
         },
       ],
       columns: [
@@ -844,10 +844,11 @@ export class ReportService {
         },
         {
           label: 'Total Won Revenue',
-          value: `${sym}${rows
-            .filter((r) => r.stage === 'Won (Converted)')
-            .reduce((s, r) => s + r.actualValue, 0)
-            .toLocaleString()}`,
+          value: `${sym}${round2(
+            rows
+              .filter((r) => r.stage === 'Won (Converted)')
+              .reduce((s, r) => s + r.actualValue, 0)
+          ).toLocaleString()}`,
         },
       ],
       columns: [

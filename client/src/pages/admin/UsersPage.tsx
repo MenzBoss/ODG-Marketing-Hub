@@ -10,6 +10,9 @@ import {
   Shield,
   CheckCircle2,
   XCircle,
+  Clock,
+  UserCheck,
+  Trash2,
 } from 'lucide-react';
 import { apiClient, getErrorMessage } from '../../api/client';
 import { User, UserRole, PaginationMeta } from '../../types';
@@ -20,7 +23,11 @@ import { Modal } from '../../components/common/Modal';
 const userFormSchema = z.object({
   name: z.string().min(2, 'Full name is required'),
   email: z.string().email('Valid email is required'),
-  phone: z.string().optional(),
+  phone: z
+    .string()
+    .trim()
+    .refine((val) => val === '' || /^\d{10}$/.test(val), 'Phone number must be exactly 10 digits')
+    .optional(),
   role: z.enum(['admin', 'manager', 'officer', 'viewer']),
   password: z.string().optional(),
   isActive: z.boolean().default(true),
@@ -99,7 +106,9 @@ export const UsersPage: React.FC = () => {
             limit: 20,
             search: search || undefined,
             role: roleFilter || undefined,
-            isActive: statusFilter || undefined,
+            isActive:
+              statusFilter === 'true' || statusFilter === 'false' ? statusFilter : undefined,
+            approvalStatus: statusFilter === 'pending' ? 'pending' : undefined,
           },
         });
         setUsers(res.data.data || []);
@@ -191,18 +200,50 @@ export const UsersPage: React.FC = () => {
   };
 
   const handleToggleStatus = async (u: User) => {
+    const isApproving = u.approvalStatus === 'pending' && !u.isActive;
     try {
       await apiClient.patch(`/users/${u._id}/status`, { isActive: !u.isActive });
       showToast(
-        u.isActive ? 'Account deactivated' : 'Account activated',
-        'info',
-        `${u.name} is now ${!u.isActive ? 'active' : 'inactive'}.`
+        isApproving
+          ? 'Account approved'
+          : u.isActive
+          ? 'Account deactivated'
+          : 'Account activated',
+        isApproving ? 'success' : 'info',
+        isApproving
+          ? `${u.name} has been approved and can now sign in.`
+          : `${u.name} is now ${!u.isActive ? 'active' : 'inactive'}.`
       );
       fetchUsers(meta.page);
     } catch (err) {
       showToast('Action failed', 'error', getErrorMessage(err));
     }
   };
+
+  const handleDeleteUser = async (u: User) => {
+    const isPending = u.approvalStatus === 'pending';
+    const message = isPending
+      ? `Reject and permanently delete the pending signup for "${u.name}" (${u.email})?`
+      : `Permanently delete "${u.name}" (${u.email})?\n\nCompany data is preserved: their leads will become Unassigned and any pending follow-ups will be reassigned to you. Tip: Use Deactivate instead if you want to keep their name on historical reports.`;
+    if (!window.confirm(message)) return;
+
+    try {
+      await apiClient.delete(`/users/${u._id}`);
+      showToast(
+        isPending ? 'Signup rejected' : 'Account deleted',
+        'info',
+        isPending
+          ? `${u.name}'s pending request was removed.`
+          : `${u.name} was deleted and their records were preserved.`
+      );
+      const nextPage = users.length === 1 && meta.page > 1 ? meta.page - 1 : meta.page;
+      fetchUsers(nextPage);
+    } catch (err) {
+      showToast('Failed to delete account', 'error', getErrorMessage(err));
+    }
+  };
+
+  const pendingUsersCount = users.filter((u) => u.approvalStatus === 'pending').length;
 
   return (
     <div className="space-y-6">
@@ -228,6 +269,27 @@ export const UsersPage: React.FC = () => {
           </button>
         )}
       </div>
+
+      {/* Pending Approval Alert Banner */}
+      {isAdmin && pendingUsersCount > 0 && statusFilter !== 'pending' && (
+        <div className="p-4 rounded-2xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-sm text-amber-900 dark:text-amber-200">
+            <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+            <span>
+              <strong className="tabular-nums">{pendingUsersCount}</strong>{' '}
+              {pendingUsersCount === 1 ? 'account is' : 'accounts are'} waiting for your approval to
+              sign in.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setStatusFilter('pending')}
+            className="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-white transition-colors"
+          >
+            Review pending
+          </button>
+        </div>
+      )}
 
       {/* Filter Bar */}
       <div className="surface-card p-3.5 grid grid-cols-1 sm:grid-cols-4 gap-3">
@@ -264,6 +326,7 @@ export const UsersPage: React.FC = () => {
             className="input-field py-2 text-xs"
           >
             <option value="">All statuses</option>
+            <option value="pending">Pending approval</option>
             <option value="true">Active only</option>
             <option value="false">Inactive only</option>
           </select>
@@ -323,7 +386,12 @@ export const UsersPage: React.FC = () => {
                       {u.phone || '—'}
                     </td>
                     <td className="py-3.5 px-4">
-                      {u.isActive ? (
+                      {u.approvalStatus === 'pending' ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-50 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 border border-amber-200/80 dark:border-amber-800">
+                          <Clock className="w-3 h-3" />
+                          Pending approval
+                        </span>
+                      ) : u.isActive ? (
                         <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">
                           <CheckCircle2 className="w-3.5 h-3.5" />
                           Active
@@ -340,7 +408,31 @@ export const UsersPage: React.FC = () => {
                     </td>
                     {isAdmin && (
                       <td className="py-3.5 px-4 text-right">
-                        <div className="inline-flex items-center gap-1">
+                        <div className="inline-flex items-center gap-1.5">
+                          {u.approvalStatus === 'pending' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleStatus(u)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors"
+                                title="Approve account"
+                                aria-label={`Approve ${u.name}`}
+                              >
+                                <UserCheck className="w-3.5 h-3.5" />
+                                Approve
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteUser(u)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/60 dark:hover:bg-rose-950 text-rose-700 dark:text-rose-300 border border-rose-200/80 dark:border-rose-800/80 text-xs font-semibold transition-colors"
+                                title="Reject and delete pending signup"
+                                aria-label={`Reject ${u.name}`}
+                              >
+                                <XCircle className="w-3.5 h-3.5" />
+                                Reject
+                              </button>
+                            </>
+                          )}
                           <button
                             type="button"
                             onClick={() => openEditModal(u)}
@@ -350,22 +442,33 @@ export const UsersPage: React.FC = () => {
                           >
                             <Edit3 className="w-4 h-4" />
                           </button>
-                          {u._id !== currentUser?._id && (
-                            <button
-                              type="button"
-                              onClick={() => handleToggleStatus(u)}
-                              className={`p-1.5 rounded-lg ${
-                                u.isActive
-                                  ? 'text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40'
-                                  : 'text-slate-500 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
-                              }`}
-                              title={u.isActive ? 'Deactivate account' : 'Activate account'}
-                              aria-label={
-                                u.isActive ? `Deactivate ${u.name}` : `Activate ${u.name}`
-                              }
-                            >
-                              <Power className="w-4 h-4" />
-                            </button>
+                          {u._id !== currentUser?._id && u.approvalStatus !== 'pending' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleStatus(u)}
+                                className={`p-1.5 rounded-lg ${
+                                  u.isActive
+                                    ? 'text-slate-500 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40'
+                                    : 'text-slate-500 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
+                                }`}
+                                title={u.isActive ? 'Deactivate account' : 'Activate account'}
+                                aria-label={
+                                  u.isActive ? `Deactivate ${u.name}` : `Activate ${u.name}`
+                                }
+                              >
+                                <Power className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteUser(u)}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                                title="Delete account permanently"
+                                aria-label={`Delete ${u.name}`}
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </>
                           )}
                         </div>
                       </td>
@@ -442,20 +545,33 @@ export const UsersPage: React.FC = () => {
             </div>
 
             <div>
-              <label className="field-label">Phone number</label>
+              <label className="field-label">Phone number (10 digits)</label>
               <input
-                type="text"
-                {...register('phone')}
-                className="input-field"
-                placeholder="+233 24 000 0000"
+                type="tel"
+                inputMode="numeric"
+                maxLength={10}
+                {...register('phone', {
+                  onChange: (e) => {
+                    e.target.value = e.target.value.replace(/\D/g, '').slice(0, 10);
+                  },
+                })}
+                className="input-field tabular-nums"
+                placeholder="0240000000"
               />
+              {errors.phone && (
+                <p className="text-xs text-rose-500 mt-1">{errors.phone.message}</p>
+              )}
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
               <label className="field-label">Role *</label>
-              <select {...register('role')} className="input-field">
+              <select
+                {...register('role')}
+                disabled={editingUser?._id === currentUser?._id}
+                className="input-field disabled:opacity-60"
+              >
                 <option value="officer">Marketing Officer</option>
                 <option value="manager">Manager</option>
                 <option value="viewer">Viewer</option>

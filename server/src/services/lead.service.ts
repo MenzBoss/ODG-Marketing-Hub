@@ -6,6 +6,7 @@ import { Activity } from '../models/Activity';
 import { FollowUp } from '../models/FollowUp';
 import { Setting } from '../models/Setting';
 import { Notification } from '../models/Notification';
+import { NotificationService } from './notification.service';
 import { AppError } from '../utils/AppError';
 import { escapeRegex } from '../utils/regex';
 import { parseDateInput } from '../utils/kpiFormulas';
@@ -232,11 +233,22 @@ export class LeadService {
 
   static async createLead(
     input: Record<string, any>,
-    actor: { userId: string; name: string }
+    actor: { userId: string; name: string; role?: string }
   ) {
     const stage = input.stage || 'New Enquiry';
     if (stage === 'Lost' && !input.lossReason) {
       throw new AppError('A loss reason is required when marking a lead as Lost.', 400);
+    }
+
+    if (
+      actor.role === 'officer' &&
+      input.assignedTo &&
+      String(input.assignedTo) !== String(actor.userId)
+    ) {
+      throw new AppError(
+        'Only admins or managers can assign a lead to another team member.',
+        403
+      );
     }
 
     const leadNumber = await this.generateLeadNumber();
@@ -247,7 +259,18 @@ export class LeadService {
     const isLost = stage === 'Lost';
 
     const assignedTo =
-      input.assignedTo && input.assignedTo !== '' ? input.assignedTo : actor.userId;
+      actor.role === 'officer'
+        ? actor.userId
+        : input.assignedTo === undefined
+        ? actor.userId
+        : input.assignedTo && input.assignedTo !== ''
+        ? input.assignedTo
+        : null;
+
+    const nextFollowUpDate =
+      input.nextFollowUpAt && String(input.nextFollowUpAt).trim() !== ''
+        ? parseDateInput(String(input.nextFollowUpAt), 'noon')
+        : null;
 
     const lead = await Lead.create({
       leadNumber,
@@ -270,7 +293,7 @@ export class LeadService {
       lossNote: isLost ? input.lossNote : null,
       tags: Array.isArray(input.tags) ? input.tags : [],
       notes: input.notes || undefined,
-      nextFollowUpAt: input.nextFollowUpAt ? new Date(input.nextFollowUpAt) : null,
+      nextFollowUpAt: nextFollowUpDate,
       qualifiedAt: isQualified ? now : null,
       wonAt: isWon ? now : null,
       lostAt: isLost ? now : null,
@@ -288,7 +311,25 @@ export class LeadService {
       ],
     });
 
-    if (String(assignedTo) !== String(actor.userId)) {
+    if (nextFollowUpDate) {
+      await FollowUp.create({
+        lead: lead._id,
+        assignedTo: assignedTo || actor.userId,
+        dueDate: nextFollowUpDate,
+        type: 'call',
+        priority: lead.priority || 'Medium',
+        title: `Follow up with ${lead.contactName} (${lead.serviceInterest})`,
+        notes: lead.notes || undefined,
+        status: 'pending',
+        createdBy: actor.userId,
+      });
+    }
+
+    if (isWon) {
+      await NotificationService.notifyDealWon(lead, actor);
+    }
+
+    if (assignedTo && String(assignedTo) !== String(actor.userId)) {
       await Notification.create({
         recipient: assignedTo,
         type: 'lead_assigned',
@@ -326,6 +367,16 @@ export class LeadService {
     const prevAssignedTo = lead.assignedTo ? String(lead.assignedTo) : null;
     const stageChanged = Boolean(input.stage && input.stage !== lead.stage);
 
+    if (
+      actor.role === 'officer' &&
+      input.assignedTo !== undefined &&
+      String(input.assignedTo || '') !== (prevAssignedTo || '')
+    ) {
+      if (input.assignedTo && String(input.assignedTo) !== actor.userId) {
+        throw new AppError('Only admins or managers can reassign leads to another team member.', 403);
+      }
+    }
+
     if (stageChanged && input.stage === 'Lost' && !input.lossReason && !lead.lossReason) {
       throw new AppError('A loss reason is required when marking a lead as Lost.', 400);
     }
@@ -358,6 +409,10 @@ export class LeadService {
       }
     }
 
+    const prevNextFollowUpDay = lead.nextFollowUpAt
+      ? new Date(lead.nextFollowUpAt).toISOString().slice(0, 10)
+      : null;
+
     if (input.campaign !== undefined) {
       lead.campaign = input.campaign ? new mongoose.Types.ObjectId(input.campaign) : null;
     }
@@ -365,12 +420,66 @@ export class LeadService {
       lead.assignedTo = input.assignedTo ? new mongoose.Types.ObjectId(input.assignedTo) : null;
     }
     if (input.nextFollowUpAt !== undefined) {
-      lead.nextFollowUpAt = input.nextFollowUpAt
-        ? parseDateInput(String(input.nextFollowUpAt), 'noon')
-        : null;
+      lead.nextFollowUpAt =
+        input.nextFollowUpAt && String(input.nextFollowUpAt).trim() !== ''
+          ? parseDateInput(String(input.nextFollowUpAt), 'noon')
+          : null;
+    }
+    if (!stageChanged && lead.stage === 'Lost') {
+      if (input.lossReason !== undefined) {
+        lead.lossReason = input.lossReason || lead.lossReason || 'Other';
+      }
+      if (input.lossNote !== undefined) {
+        lead.lossNote = input.lossNote || null;
+      }
     }
 
     await lead.save();
+
+    // Sync FollowUp reminder when nextFollowUpAt is added, changed, or cleared on a lead
+    if (input.nextFollowUpAt !== undefined) {
+      if (lead.nextFollowUpAt) {
+        const nextDay = new Date(lead.nextFollowUpAt).toISOString().slice(0, 10);
+        const existingPending = await FollowUp.findOne({
+          lead: lead._id,
+          status: 'pending',
+        }).sort({ dueDate: 1 });
+
+        if (!existingPending) {
+          await FollowUp.create({
+            lead: lead._id,
+            assignedTo: lead.assignedTo || actor.userId,
+            dueDate: lead.nextFollowUpAt,
+            type: 'call',
+            priority: lead.priority || 'Medium',
+            title: `Follow up with ${lead.contactName} (${lead.serviceInterest})`,
+            notes: lead.notes || undefined,
+            status: 'pending',
+            createdBy: actor.userId,
+          });
+        } else if (nextDay !== prevNextFollowUpDay) {
+          existingPending.dueDate = lead.nextFollowUpAt;
+          if (lead.assignedTo) {
+            existingPending.assignedTo = lead.assignedTo;
+          }
+          await existingPending.save();
+        }
+      } else if (prevNextFollowUpDay) {
+        // Explicitly cleared nextFollowUpAt: cancel pending follow-ups for this lead
+        await FollowUp.updateMany(
+          { lead: lead._id, status: 'pending' },
+          { $set: { status: 'cancelled' } }
+        );
+      }
+    }
+
+    const newAssignedTo = lead.assignedTo ? String(lead.assignedTo) : null;
+    if (newAssignedTo && newAssignedTo !== prevAssignedTo) {
+      await FollowUp.updateMany(
+        { lead: lead._id, status: 'pending' },
+        { $set: { assignedTo: lead.assignedTo } }
+      );
+    }
 
     if (stageChanged) {
       await this.changeStage(
@@ -386,10 +495,14 @@ export class LeadService {
       );
     }
 
-    const newAssignedTo = lead.assignedTo ? String(lead.assignedTo) : null;
-    if (newAssignedTo && newAssignedTo !== prevAssignedTo && newAssignedTo !== actor.userId) {
+    const newAssignedToForNotify = lead.assignedTo ? String(lead.assignedTo) : null;
+    if (
+      newAssignedToForNotify &&
+      newAssignedToForNotify !== prevAssignedTo &&
+      newAssignedToForNotify !== actor.userId
+    ) {
       await Notification.create({
-        recipient: newAssignedTo,
+        recipient: newAssignedToForNotify,
         type: 'lead_assigned',
         title: `Lead Assigned: ${lead.contactName}`,
         message: `${actor.name} assigned lead ${lead.leadNumber} to you.`,
@@ -459,8 +572,13 @@ export class LeadService {
 
     lead.stage = toStage;
 
-    if (QUALIFIED_STAGES.has(toStage) && !lead.qualifiedAt) {
-      lead.qualifiedAt = now;
+    if (QUALIFIED_STAGES.has(toStage)) {
+      if (!lead.qualifiedAt) {
+        lead.qualifiedAt = now;
+      }
+    } else if (toStage !== 'Lost') {
+      // Rolling back to an early stage (New Enquiry / Contacted) clears qualification timestamp
+      lead.qualifiedAt = null;
     }
 
     if (toStage === 'Won (Converted)') {
@@ -476,14 +594,22 @@ export class LeadService {
     } else if (toStage === 'Lost') {
       lead.lostAt = now;
       lead.wonAt = null;
+      lead.actualValue = 0;
       lead.lossReason = input.lossReason || lead.lossReason || 'Other';
       lead.lossNote = input.lossNote ?? lead.lossNote ?? null;
     } else {
       lead.wonAt = null;
       lead.lostAt = null;
+      lead.actualValue = 0;
+      lead.lossReason = null;
+      lead.lossNote = null;
     }
 
     await lead.save();
+
+    if (fromStage !== 'Won (Converted)' && toStage === 'Won (Converted)') {
+      await NotificationService.notifyDealWon(lead, actor);
+    }
 
     return Lead.findById(lead._id)
       .populate('channel', 'name category color icon')
@@ -507,6 +633,12 @@ export class LeadService {
     if (!lead) {
       throw new AppError('Lead not found.', 404);
     }
+
+    // Dismiss notifications referencing this deleted lead so bell links don't 404
+    await Notification.updateMany(
+      { link: `/leads/${id}`, isDismissed: { $ne: true } },
+      { $set: { isRead: true, isDismissed: true } }
+    );
 
     return lead;
   }
@@ -653,8 +785,8 @@ export class LeadService {
       if (!contactName || contactName.length < 2) {
         errors.push('Missing Contact Name');
       }
-      if (!phone || phone.length < 5) {
-        errors.push('Missing/Invalid Phone');
+      if (!phone || !/^\d{10}$/.test(phone)) {
+        errors.push('Phone must be exactly 10 digits');
       }
 
       const phoneTail = phone.replace(/\D/g, '').slice(-7);
@@ -663,11 +795,13 @@ export class LeadService {
           (existingPhones.has(phoneTail) || seenBatchPhones.has(phoneTail))) ||
         (email.length > 3 && (existingEmails.has(email) || seenBatchEmails.has(email)));
 
-      if (phoneTail.length >= 6) {
-        seenBatchPhones.add(phoneTail);
-      }
-      if (email.length > 3) {
-        seenBatchEmails.add(email);
+      if (errors.length === 0) {
+        if (phoneTail.length >= 6) {
+          seenBatchPhones.add(phoneTail);
+        }
+        if (email.length > 3) {
+          seenBatchEmails.add(email);
+        }
       }
 
       return {

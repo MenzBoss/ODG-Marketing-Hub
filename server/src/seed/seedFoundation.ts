@@ -15,7 +15,7 @@ import { seedFullDemoData } from './seed';
 
 export async function ensureFoundationSeed(): Promise<void> {
   try {
-    if (env.NODE_ENV !== 'test') {
+    if (env.NODE_ENV !== 'test' && env.AUTO_SEED_DEMO_DATA) {
       const leadCount = await Lead.countDocuments();
       if (leadCount < 50) {
         const summary = await seedFullDemoData(false);
@@ -43,45 +43,52 @@ export async function ensureFoundationSeed(): Promise<void> {
       logger.info('Default system settings initialized.');
     }
 
-    // 2. Ensure Default RBAC Accounts exist if no users exist yet
+    // 2. Ensure Default Admin (and demo RBAC accounts in test/demo mode) exist if no users exist yet
     const userCount = await User.countDocuments();
     if (userCount === 0) {
       const defaultPasswordHash = await bcrypt.hash('Password123!', 12);
 
-      const createdUsers = await User.insertMany([
-        {
-          name: 'Kwame Mensah (Admin)',
-          email: 'admin@odgmarketing.com',
-          phone: '+233 24 000 0001',
-          passwordHash: defaultPasswordHash,
-          role: 'admin',
-          isActive: true,
-        },
-        {
-          name: 'Ama Osei (Marketing Manager)',
-          email: 'manager@odgmarketing.com',
-          phone: '+233 24 000 0002',
-          passwordHash: defaultPasswordHash,
-          role: 'manager',
-          isActive: true,
-        },
-        {
-          name: 'Kofi Boateng (Marketing Officer)',
-          email: 'kofi@odgmarketing.com',
-          phone: '+233 24 000 0003',
-          passwordHash: defaultPasswordHash,
-          role: 'officer',
-          isActive: true,
-        },
-        {
-          name: 'Abena Asante (Marketing Officer)',
-          email: 'abena@odgmarketing.com',
-          phone: '+233 24 000 0004',
-          passwordHash: defaultPasswordHash,
-          role: 'officer',
-          isActive: true,
-        },
-      ]);
+      const adminAccount = {
+        name: 'Kwame Mensah (Admin)',
+        email: 'admin@odgmarketing.com',
+        phone: '0240000001',
+        passwordHash: defaultPasswordHash,
+        role: 'admin' as const,
+        isActive: true,
+      };
+
+      const seedAccounts =
+        env.NODE_ENV === 'test' || env.AUTO_SEED_DEMO_DATA
+          ? [
+              adminAccount,
+              {
+                name: 'Ama Osei (Marketing Manager)',
+                email: 'manager@odgmarketing.com',
+                phone: '0240000002',
+                passwordHash: defaultPasswordHash,
+                role: 'manager' as const,
+                isActive: true,
+              },
+              {
+                name: 'Kofi Boateng (Marketing Officer)',
+                email: 'kofi@odgmarketing.com',
+                phone: '0240000003',
+                passwordHash: defaultPasswordHash,
+                role: 'officer' as const,
+                isActive: true,
+              },
+              {
+                name: 'Abena Asante (Marketing Officer)',
+                email: 'abena@odgmarketing.com',
+                phone: '0240000004',
+                passwordHash: defaultPasswordHash,
+                role: 'officer' as const,
+                isActive: true,
+              },
+            ]
+          : [adminAccount];
+
+      const createdUsers = await User.insertMany(seedAccounts);
 
       const notifications = createdUsers.map((u) => ({
         recipient: u._id,
@@ -108,6 +115,12 @@ export async function ensureFoundationSeed(): Promise<void> {
         }))
       );
       logger.info('17 default marketing channels seeded.');
+    }
+
+    // 4. Only seed starter demo campaigns, leads, activities, follow-ups & targets in test mode
+    //    or when AUTO_SEED_DEMO_DATA=true so production databases stay clean.
+    if (env.NODE_ENV !== 'test' && !env.AUTO_SEED_DEMO_DATA) {
+      return;
     }
 
     // 4. Seed starter campaigns, spend, leads, activities & follow-ups if empty

@@ -263,6 +263,22 @@ export const ChannelsPage: React.FC = () => {
             <div key={idx} className="h-44 surface-card animate-pulse" />
           ))}
         </div>
+      ) : filtered.length === 0 ? (
+        <div className="p-12 text-center surface-card space-y-2">
+          <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
+            No channels match your current filters
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setSearch('');
+              setCategoryFilter('');
+            }}
+            className="text-xs font-semibold text-brand-600 dark:text-brand-400 hover:underline"
+          >
+            Clear filters
+          </button>
+        </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {filtered.map((ch) => {

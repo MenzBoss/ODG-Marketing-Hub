@@ -85,7 +85,7 @@ describe('Phase 1: Auth, RBAC, Users & Settings API', () => {
       .send({
         name: 'Nana Yaw (Officer)',
         email: 'nanayaw@odgmarketing.com',
-        phone: '+233 20 111 2222',
+        phone: '0201112222',
         password: 'Password123!',
         role: 'officer',
       });

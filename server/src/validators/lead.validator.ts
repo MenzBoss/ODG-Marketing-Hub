@@ -1,9 +1,10 @@
 import { z } from 'zod';
+import { requiredPhoneSchema } from './phone.validator';
 
 export const createLeadSchema = z.object({
   contactName: z.string().min(2, 'Contact name is required').max(140),
   company: z.string().max(160).optional().or(z.literal('')),
-  phone: z.string().min(5, 'Phone number is required').max(40),
+  phone: requiredPhoneSchema,
   email: z.string().email('Invalid email format').optional().or(z.literal('')),
   location: z.string().max(140).optional().or(z.literal('')),
   serviceInterest: z.string().min(1, 'Service interest is required'),

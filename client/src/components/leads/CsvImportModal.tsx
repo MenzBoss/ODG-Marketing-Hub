@@ -18,9 +18,9 @@ interface CsvImportModalProps {
 }
 
 const SAMPLE_CSV = `Contact Name,Company,Phone,Email,Location,Service Interest,Channel,Estimated Value,Priority,Stage,Notes
-Kwesi Mensah,Mensah Freight Ltd,+233 24 811 2233,kwesi@mensahfreight.com,Tema,Fleet Management,Google/SEO,4200,High,Qualified,Needs GPS + fuel sensors for 18 trucks
-Efua Nyarko,Nyarko Pharmacy,+233 50 712 3344,efua@nyarkopharm.com,Accra,IT Support,LinkedIn,2800,Medium,New Enquiry,Managed IT support for 4 retail branches
-yaw.mensah,Coastal Haulage,+233 20 611 9988,yaw@coastalhaulage.com,Takoradi,Vehicle Tracking,Facebook,1500,High,Contacted,Interested in 6 van trackers`;
+Kwesi Mensah,Mensah Freight Ltd,0248112233,kwesi@mensahfreight.com,Tema,Fleet Management,Google/SEO,4200,High,Qualified,Needs GPS + fuel sensors for 18 trucks
+Efua Nyarko,Nyarko Pharmacy,0507123344,efua@nyarkopharm.com,Accra,IT Support,LinkedIn,2800,Medium,New Enquiry,Managed IT support for 4 retail branches
+yaw.mensah,Coastal Haulage,0206119988,yaw@coastalhaulage.com,Takoradi,Vehicle Tracking,Facebook,1500,High,Contacted,Interested in 6 van trackers`;
 
 const MAPPABLE_FIELDS = [
   { key: 'contactName', label: 'Contact Name *' },
@@ -281,26 +281,34 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
               </table>
             </div>
 
-            <div className="flex items-center justify-end gap-2.5 pt-2">
-              <button
-                type="button"
-                onClick={onClose}
-                className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-sm font-medium"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={committing || previewData.validRowsCount === 0}
-                onClick={handleCommit}
-                className="inline-flex items-center gap-2 px-5 py-2 rounded-xl text-sm font-bold btn-brand"
-              >
-                <FileSpreadsheet className="w-4 h-4" />
-                {committing
-                  ? 'Importing Leads...'
-                  : `Import ${previewData.validRowsCount} Leads`}
-              </button>
-            </div>
+            {(() => {
+              const rows: any[] = previewData.previewRows || [];
+              const importableCount = skipDuplicates
+                ? rows.filter((r) => r.isValid && !r.isDuplicate).length
+                : previewData.validRowsCount;
+              return (
+                <div className="flex items-center justify-end gap-2.5 pt-2">
+                  <button
+                    type="button"
+                    onClick={handleClose}
+                    className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-sm font-medium"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={committing || importableCount === 0}
+                    onClick={handleCommit}
+                    className="inline-flex items-center gap-2 px-5 py-2 rounded-xl text-sm font-bold btn-brand"
+                  >
+                    <FileSpreadsheet className="w-4 h-4" />
+                    {committing
+                      ? 'Importing Leads...'
+                      : `Import ${importableCount} ${importableCount === 1 ? 'Lead' : 'Leads'}`}
+                  </button>
+                </div>
+              );
+            })()}
           </div>
         )}
       </div>

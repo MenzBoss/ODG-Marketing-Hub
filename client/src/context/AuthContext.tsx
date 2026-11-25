@@ -2,12 +2,20 @@ import React, { createContext, useContext, useEffect, useState, useCallback } fr
 import { apiClient, setAccessToken, getAccessToken } from '../api/client';
 import { User, UserRole, SystemSettings } from '../types';
 
+interface RegisterPayload {
+  name: string;
+  email: string;
+  phone?: string;
+  password: string;
+}
+
 interface AuthContextValue {
   user: User | null;
   settings: SystemSettings | null;
   isLoading: boolean;
   isAuthenticated: boolean;
   login: (email: string, password: string) => Promise<void>;
+  registerAccount: (payload: RegisterPayload) => Promise<{ pendingApproval: boolean }>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   refreshSettings: () => Promise<void>;
@@ -114,6 +122,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     await refreshSettings();
   };
 
+  const registerAccount = async (
+    payload: RegisterPayload
+  ): Promise<{ pendingApproval: boolean }> => {
+    const res = await apiClient.post('/auth/register', payload);
+    const { user: createdUser, accessToken, pendingApproval } = res.data.data || {};
+    if (pendingApproval || !accessToken) {
+      return { pendingApproval: true };
+    }
+    setAccessToken(accessToken);
+    setUser(createdUser);
+    await refreshSettings();
+    return { pendingApproval: false };
+  };
+
   const logout = async () => {
     try {
       await apiClient.post('/auth/logout');
@@ -138,6 +160,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isLoading,
         isAuthenticated: !!user,
         login,
+        registerAccount,
         logout,
         refreshProfile,
         refreshSettings,

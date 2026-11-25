@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { Setting } from '../models/Setting';
-import { Notification } from '../models/Notification';
 import { AuditLog } from '../models/AuditLog';
+import { NotificationService } from '../services/notification.service';
 import { sendSuccess } from '../utils/apiResponse';
 import { logAudit } from '../services/audit.service';
 import { escapeRegex } from '../utils/regex';
@@ -43,14 +43,12 @@ export class SystemController {
 
   static async getNotifications(req: Request, res: Response, next: NextFunction) {
     try {
-      const notifications = await Notification.find({ recipient: req.user!.userId })
-        .sort({ createdAt: -1 })
-        .limit(30);
-      const unreadCount = await Notification.countDocuments({
-        recipient: req.user!.userId,
-        isRead: false,
-      });
-      return sendSuccess(res, { notifications, unreadCount }, 'Notifications retrieved');
+      const data = await NotificationService.listForUser(
+        req.user!.userId,
+        req.user!.role,
+        req.query as { unreadOnly?: string; type?: string }
+      );
+      return sendSuccess(res, data, 'Notifications retrieved');
     } catch (err) {
       next(err);
     }
@@ -58,10 +56,7 @@ export class SystemController {
 
   static async markNotificationRead(req: Request, res: Response, next: NextFunction) {
     try {
-      await Notification.findOneAndUpdate(
-        { _id: req.params.id, recipient: req.user!.userId },
-        { $set: { isRead: true } }
-      );
+      await NotificationService.markRead(String(req.params.id), req.user!.userId);
       return sendSuccess(res, null, 'Notification marked as read');
     } catch (err) {
       next(err);
@@ -70,11 +65,26 @@ export class SystemController {
 
   static async markAllNotificationsRead(req: Request, res: Response, next: NextFunction) {
     try {
-      await Notification.updateMany(
-        { recipient: req.user!.userId, isRead: false },
-        { $set: { isRead: true } }
-      );
+      await NotificationService.markAllRead(req.user!.userId);
       return sendSuccess(res, null, 'All notifications marked as read');
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async deleteNotification(req: Request, res: Response, next: NextFunction) {
+    try {
+      await NotificationService.deleteOne(String(req.params.id), req.user!.userId);
+      return sendSuccess(res, null, 'Notification dismissed');
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async clearReadNotifications(req: Request, res: Response, next: NextFunction) {
+    try {
+      const deletedCount = await NotificationService.clearRead(req.user!.userId);
+      return sendSuccess(res, { deletedCount }, 'Read notifications cleared');
     } catch (err) {
       next(err);
     }

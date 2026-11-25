@@ -1,12 +1,23 @@
 import mongoose, { Document, Schema } from 'mongoose';
 
+export type NotificationType =
+  | 'lead_assigned'
+  | 'deal_won'
+  | 'followup_due'
+  | 'followup_overdue'
+  | 'planner_content'
+  | 'planner_meeting'
+  | 'system';
+
 export interface INotification extends Document {
   recipient: mongoose.Types.ObjectId;
-  type: 'lead_assigned' | 'followup_due' | 'followup_overdue' | 'system';
+  type: NotificationType;
   title: string;
   message: string;
   link?: string;
+  sourceKey?: string;
   isRead: boolean;
+  isDismissed: boolean;
   createdAt: Date;
 }
 
@@ -20,7 +31,15 @@ const notificationSchema = new Schema<INotification>(
     },
     type: {
       type: String,
-      enum: ['lead_assigned', 'followup_due', 'followup_overdue', 'system'],
+      enum: [
+        'lead_assigned',
+        'deal_won',
+        'followup_due',
+        'followup_overdue',
+        'planner_content',
+        'planner_meeting',
+        'system',
+      ],
       default: 'system',
     },
     title: {
@@ -34,7 +53,16 @@ const notificationSchema = new Schema<INotification>(
     link: {
       type: String,
     },
+    sourceKey: {
+      type: String,
+      sparse: true,
+    },
     isRead: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+    isDismissed: {
       type: Boolean,
       default: false,
       index: true,
@@ -46,5 +74,9 @@ const notificationSchema = new Schema<INotification>(
 );
 
 notificationSchema.index({ recipient: 1, isRead: 1, createdAt: -1 });
+notificationSchema.index(
+  { recipient: 1, sourceKey: 1 },
+  { unique: true, partialFilterExpression: { sourceKey: { $exists: true, $type: 'string' } } }
+);
 
 export const Notification = mongoose.model<INotification>('Notification', notificationSchema);

@@ -64,19 +64,20 @@ export const FollowUpsPage: React.FC = () => {
 
   useEffect(() => {
     const param = searchParams.get('bucket') as FollowUpBucket | null;
-    if (param && VALID_BUCKETS.includes(param) && param !== bucket) {
-      setBucket(param);
-    }
-  }, [searchParams, bucket]);
+    const nextBucket: FollowUpBucket =
+      param && VALID_BUCKETS.includes(param) ? param : 'all';
+    setBucket(nextBucket);
+  }, [searchParams]);
 
   const selectBucket = (next: FollowUpBucket) => {
     setBucket(next);
+    const nextParams = new URLSearchParams(searchParams);
     if (next === 'all') {
-      searchParams.delete('bucket');
-      setSearchParams(searchParams, { replace: true });
+      nextParams.delete('bucket');
     } else {
-      setSearchParams({ bucket: next }, { replace: true });
+      nextParams.set('bucket', next);
     }
+    setSearchParams(nextParams, { replace: true });
   };
 
   const fetchFollowUps = useCallback(async () => {
@@ -151,6 +152,20 @@ export const FollowUpsPage: React.FC = () => {
       fetchFollowUps();
     } catch (err) {
       showToast('Failed to update task', 'error', getErrorMessage(err));
+    }
+  };
+
+  const handleCancel = async (item: FollowUpItem) => {
+    if (!window.confirm(`Cancel reminder "${item.title}"?`)) return;
+    try {
+      await apiClient.patch(`/follow-ups/${item._id}/status`, {
+        status: 'cancelled',
+        outcomeNote: 'Cancelled from Follow-up Queue',
+      });
+      showToast('Reminder cancelled', 'info', item.title);
+      fetchFollowUps();
+    } catch (err) {
+      showToast('Failed to cancel task', 'error', getErrorMessage(err));
     }
   };
 
@@ -333,14 +348,25 @@ export const FollowUpsPage: React.FC = () => {
                   {item.status === 'pending' &&
                   (hasRole('admin', 'manager') ||
                     (hasRole('officer') && item.assignedTo?._id === user?._id)) ? (
-                    <button
-                      type="button"
-                      onClick={() => handleComplete(item)}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors"
-                    >
-                      <CheckCircle2 className="w-4 h-4" />
-                      Mark done
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => handleComplete(item)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors"
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        Mark done
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleCancel(item)}
+                        title="Cancel reminder"
+                        aria-label={`Cancel ${item.title}`}
+                        className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors"
+                      >
+                        <XCircle className="w-4 h-4" />
+                      </button>
+                    </>
                   ) : item.status === 'pending' ? (
                     <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-600 dark:text-amber-400">
                       <Clock className="w-4 h-4" />
@@ -374,19 +400,32 @@ export const FollowUpsPage: React.FC = () => {
         <form onSubmit={handleCreate} className="space-y-4">
           <div>
             <label className="field-label">Lead *</label>
-            <select
-              required
-              value={leadId}
-              onChange={(e) => setLeadId(e.target.value)}
-              className="input-field"
-            >
-              <option value="">Select a lead...</option>
-              {leads.map((l) => (
-                <option key={l._id} value={l._id}>
-                  {l.leadNumber} — {l.contactName} ({l.serviceInterest})
-                </option>
-              ))}
-            </select>
+            {leads.length === 0 ? (
+              <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 flex items-center justify-between gap-2">
+                <span>You need at least one lead before scheduling a follow-up.</span>
+                <Link
+                  to="/leads"
+                  onClick={() => setModalOpen(false)}
+                  className="font-semibold text-brand-600 dark:text-brand-400 hover:underline shrink-0"
+                >
+                  Add a lead →
+                </Link>
+              </div>
+            ) : (
+              <select
+                required
+                value={leadId}
+                onChange={(e) => setLeadId(e.target.value)}
+                className="input-field"
+              >
+                <option value="">Select a lead...</option>
+                {leads.map((l) => (
+                  <option key={l._id} value={l._id}>
+                    {l.leadNumber} — {l.contactName} ({l.serviceInterest})
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
 
           <div>

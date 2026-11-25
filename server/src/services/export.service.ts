@@ -5,6 +5,17 @@ import PDFDocument from 'pdfkit';
 import ExcelJS from 'exceljs';
 import { ReportPayload } from './report.service';
 
+export interface PdfChartImage {
+  title: string;
+  subtitle?: string;
+  imageDataUrl: string;
+}
+
+export interface PdfExportOptions {
+  viewMode?: 'both' | 'charts' | 'table';
+  chartImages?: PdfChartImage[];
+}
+
 export class ExportService {
   private static pdfSafeText(value: unknown): string {
     if (value === undefined || value === null) return '-';
@@ -61,10 +72,300 @@ export class ExportService {
   }
 
   /**
+   * Builds a concise visual summary bar-chart dataset for any of the 9 report types
+   * so exported PDFs include an easy-to-scan graphical section above the data table.
+   */
+  private static extractPdfVisualChart(report: ReportPayload): {
+    title: string;
+    bars: Array<{ label: string; value: number; valueLabel: string; color: string }>;
+  } | null {
+    const palette = ['#FF7518', '#10b981', '#0ea5e9', '#8b5cf6', '#f59e0b', '#ef4444'];
+    const rows = report.rows || [];
+    if (rows.length === 0) return null;
+
+    const sym = this.pdfSafeText(report.currencySymbol || 'GHS');
+    let title = 'Visual Summary';
+    let bars: Array<{ label: string; value: number; valueLabel: string; color: string }> = [];
+
+    if (report.reportType === 'summary') {
+      title = 'Key Funnel Metrics (Current Period)';
+      const picks = [
+        { match: 'Total New Leads', label: 'New Leads', color: '#FF7518' },
+        { match: 'Qualified Leads', label: 'Qualified', color: '#8b5cf6' },
+        { match: 'Conversions (Won Deals)', label: 'Won Deals', color: '#10b981' },
+        { match: 'Lost Leads', label: 'Lost Leads', color: '#ef4444' },
+      ];
+      bars = picks.map((p) => {
+        const found = rows.find((r) => String(r.metric || '').startsWith(p.match));
+        const val = Number(found?.currentValue || 0);
+        return { label: p.label, value: val, valueLabel: String(val), color: p.color };
+      });
+    } else if (report.reportType === 'channel-performance') {
+      title = 'Top Channels by Leads & Revenue';
+      bars = rows
+        .filter((r) => Number(r.leads || 0) > 0 || Number(r.revenue || 0) > 0)
+        .slice(0, 6)
+        .map((r, i) => ({
+          label: this.pdfSafeText(r.name),
+          value: Number(r.leads || 0),
+          valueLabel: `${Number(r.leads || 0)} leads (${sym} ${Number(r.revenue || 0).toLocaleString()})`,
+          color: palette[i % palette.length],
+        }));
+    } else if (report.reportType === 'campaign-performance') {
+      title = 'Top Campaigns by Leads & Revenue';
+      bars = rows.slice(0, 6).map((r, i) => ({
+        label: this.pdfSafeText(r.name),
+        value: Math.max(Number(r.revenue || 0), Number(r.spend || 0), Number(r.leads || 0)),
+        valueLabel: `${Number(r.leads || 0)} leads | ${sym} ${Number(r.revenue || 0).toLocaleString()}`,
+        color: palette[i % palette.length],
+      }));
+    } else if (report.reportType === 'pipeline-funnel') {
+      title = 'Leads by Pipeline Stage';
+      bars = rows.slice(0, 7).map((r, i) => ({
+        label: this.pdfSafeText(r.stage),
+        value: Number(r.leadsCount || 0),
+        valueLabel: `${Number(r.leadsCount || 0)} (${Number(r.sharePct || 0)}%)`,
+        color: palette[i % palette.length],
+      }));
+    } else if (report.reportType === 'officer-performance') {
+      title = 'Team Performance (Leads Handled & Won)';
+      bars = rows.slice(0, 6).map((r, i) => ({
+        label: this.pdfSafeText(r.officerName),
+        value: Number(r.leadsHandled || 0),
+        valueLabel: `${Number(r.leadsHandled || 0)} handled | ${Number(r.wonLeads || 0)} won`,
+        color: palette[i % palette.length],
+      }));
+    } else if (report.reportType === 'source-trends') {
+      title = 'Monthly Enquiries Trend';
+      const byMonth = new Map<string, { leads: number; won: number }>();
+      for (const r of rows) {
+        const m = String(r.month || '');
+        const cur = byMonth.get(m) || { leads: 0, won: 0 };
+        cur.leads += Number(r.leads || 0);
+        cur.won += Number(r.won || 0);
+        byMonth.set(m, cur);
+      }
+      bars = Array.from(byMonth.entries())
+        .sort(([a], [b]) => a.localeCompare(b))
+        .slice(-6)
+        .map(([month, d], i) => ({
+          label: month,
+          value: d.leads,
+          valueLabel: `${d.leads} leads (${d.won} won)`,
+          color: palette[i % palette.length],
+        }));
+    } else if (report.reportType === 'lost-leads') {
+      title = 'Lost Deals by Reason';
+      const byReason = new Map<string, { count: number; value: number }>();
+      for (const r of rows) {
+        const key = this.pdfSafeText(r.lossReason || 'Other');
+        const cur = byReason.get(key) || { count: 0, value: 0 };
+        cur.count += 1;
+        cur.value += Number(r.estimatedValue || 0);
+        byReason.set(key, cur);
+      }
+      bars = Array.from(byReason.entries())
+        .sort((a, b) => b[1].count - a[1].count)
+        .slice(0, 6)
+        .map(([reason, d], i) => ({
+          label: reason,
+          value: d.count,
+          valueLabel: `${d.count} deals (${sym} ${d.value.toLocaleString()})`,
+          color: palette[i % palette.length],
+        }));
+    } else if (report.reportType === 'activity-followup') {
+      title = 'Sales Activities by Touchpoint Type';
+      const byType = new Map<string, number>();
+      for (const r of rows) {
+        const key = this.pdfSafeText(String(r.type || 'OTHER').replace(/_/g, ' '));
+        byType.set(key, (byType.get(key) || 0) + 1);
+      }
+      bars = Array.from(byType.entries())
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 6)
+        .map(([type, count], i) => ({
+          label: type,
+          value: count,
+          valueLabel: `${count} logged`,
+          color: palette[i % palette.length],
+        }));
+    } else {
+      title = 'Leads Breakdown by Stage';
+      const byStage = new Map<string, number>();
+      for (const r of rows) {
+        const st = this.pdfSafeText(r.stage || 'Other');
+        byStage.set(st, (byStage.get(st) || 0) + 1);
+      }
+      bars = Array.from(byStage.entries())
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 6)
+        .map(([st, count], i) => ({
+          label: st,
+          value: count,
+          valueLabel: `${count} leads`,
+          color: palette[i % palette.length],
+        }));
+    }
+
+    const maxVal = Math.max(0, ...bars.map((b) => b.value));
+    if (bars.length === 0 || maxVal <= 0) return null;
+    return { title, bars };
+  }
+
+  /**
+   * Renders a compact, crisp 2-column vector horizontal bar chart inside the PDF.
+   */
+  private static drawPdfVisualSummary(
+    doc: PDFKit.PDFDocument,
+    report: ReportPayload,
+    startY: number,
+    usableWidth: number
+  ): number {
+    const chart = this.extractPdfVisualChart(report);
+    if (!chart) return startY;
+
+    const maxVal = Math.max(1, ...chart.bars.map((b) => b.value));
+    const perCol = Math.ceil(chart.bars.length / 2);
+    const rowStep = 22;
+    const boxHeight = 26 + perCol * rowStep + 6;
+
+    // Container card
+    doc.rect(32, startY, usableWidth, boxHeight).fillAndStroke('#faf9f7', '#e5e2de');
+
+    // Card header
+    doc
+      .fillColor('#3d3a39')
+      .font('Helvetica-Bold')
+      .fontSize(8)
+      .text(`VISUAL SUMMARY - ${chart.title.toUpperCase()}`, 42, startY + 8, {
+        width: usableWidth - 20,
+      });
+
+    const colGap = 24;
+    const colWidth = (usableWidth - 20 - colGap) / 2;
+
+    chart.bars.forEach((bar, idx) => {
+      const colIdx = idx < perCol ? 0 : 1;
+      const rowIdx = idx < perCol ? idx : idx - perCol;
+      const x = 42 + colIdx * (colWidth + colGap);
+      const rowY = startY + 24 + rowIdx * rowStep;
+
+      const labelText = bar.label.length > 26 ? `${bar.label.slice(0, 25)}...` : bar.label;
+      doc
+        .fillColor('#272524')
+        .font('Helvetica-Bold')
+        .fontSize(7)
+        .text(labelText, x, rowY, { width: colWidth * 0.58, lineBreak: false });
+
+      doc
+        .fillColor('#5a5552')
+        .font('Helvetica')
+        .fontSize(7)
+        .text(bar.valueLabel, x + colWidth * 0.56, rowY, {
+          width: colWidth * 0.44,
+          align: 'right',
+          lineBreak: false,
+        });
+
+      const trackY = rowY + 10;
+      const trackH = 6;
+      doc.rect(x, trackY, colWidth, trackH).fill('#ece9e5');
+
+      const fillW = Math.max(bar.value > 0 ? 4 : 0, (bar.value / maxVal) * colWidth);
+      if (fillW > 0) {
+        doc.rect(x, trackY, fillW, trackH).fill(bar.color);
+      }
+    });
+
+    return startY + boxHeight + 12;
+  }
+
+  /**
+   * Renders captured high-DPI preview charts (matching the live Reports UI)
+   * side-by-side inside crisp executive cards in the PDF.
+   */
+  private static drawPdfCapturedCharts(
+    doc: PDFKit.PDFDocument,
+    chartImages: PdfChartImage[],
+    startY: number,
+    usableWidth: number,
+    isChartsOnly: boolean
+  ): number {
+    const validCharts = chartImages.slice(0, 2);
+    if (validCharts.length === 0) return startY;
+
+    const gap = 14;
+    const count = validCharts.length;
+    const cardW = count === 1 ? usableWidth : (usableWidth - gap) / 2;
+    const maxCardH = isChartsOnly
+      ? Math.max(240, doc.page.height - startY - 40)
+      : 225;
+
+    const headerPad = 36;
+    const innerPad = 10;
+    const imgBoxW = cardW - innerPad * 2;
+    const imgBoxH = Math.max(120, maxCardH - headerPad - innerPad);
+
+    validCharts.forEach((chart, idx) => {
+      const x = 32 + idx * (cardW + gap);
+      doc.rect(x, startY, cardW, maxCardH).fillAndStroke('#ffffff', '#e5e2de');
+
+      doc
+        .fillColor('#272524')
+        .font('Helvetica-Bold')
+        .fontSize(9)
+        .text(this.pdfSafeText(chart.title), x + innerPad, startY + 10, {
+          width: imgBoxW,
+          lineBreak: false,
+        });
+
+      if (chart.subtitle) {
+        doc
+          .fillColor('#6f6965')
+          .font('Helvetica')
+          .fontSize(7.2)
+          .text(this.pdfSafeText(chart.subtitle), x + innerPad, startY + 22, {
+            width: imgBoxW,
+            lineBreak: false,
+          });
+      }
+
+      try {
+        const base64 = chart.imageDataUrl.replace(/^data:image\/png;base64,/, '');
+        const imgBuffer = Buffer.from(base64, 'base64');
+        doc.image(imgBuffer, x + innerPad, startY + headerPad, {
+          fit: [imgBoxW, imgBoxH],
+          align: 'center',
+          valign: 'center',
+        });
+      } catch {
+        doc
+          .fillColor('#94a3b8')
+          .font('Helvetica')
+          .fontSize(8)
+          .text('Chart image unavailable', x + innerPad, startY + headerPad + 40, {
+            width: imgBoxW,
+            align: 'center',
+          });
+      }
+    });
+
+    return startY + maxCardH + 14;
+  }
+
+  /**
    * Streams a corporate-styled PDF document using PDFKit
    */
-  static async streamPdf(report: ReportPayload, res: Response): Promise<void> {
-    const filename = `odg-${report.reportType}-${new Date().toISOString().slice(0, 10)}.pdf`;
+  static async streamPdf(
+    report: ReportPayload,
+    res: Response,
+    options: PdfExportOptions = {}
+  ): Promise<void> {
+    const viewMode = options.viewMode || 'both';
+    const includeCharts = viewMode !== 'table';
+    const includeTable = viewMode !== 'charts';
+    const suffix = viewMode === 'both' ? '' : `-${viewMode}`;
+    const filename = `odg-${report.reportType}${suffix}-${new Date().toISOString().slice(0, 10)}.pdf`;
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
 
@@ -151,100 +452,138 @@ export class ExportService {
 
       // Compute proportional column widths & X offsets
       const usableWidth = doc.page.width - 64;
-      const colWidths = this.computePdfColumnWidths(doc, report, usableWidth);
-      const colOffsets: number[] = [];
-      let cursorX = 32;
-      for (const w of colWidths) {
-        colOffsets.push(cursorX);
-        cursorX += w;
-      }
-
-      const cellPadX = 4;
-      const cellPadY = 5;
-      const lineGap = 1.5;
-
-      const drawTableHeader = (topY: number): number => {
-        doc.font('Helvetica-Bold').fontSize(7.5);
-        let maxHeaderH = 10;
-        report.columns.forEach((col, idx) => {
-          const h = doc.heightOfString(this.pdfSafeText(col.label), {
-            width: Math.max(12, colWidths[idx] - cellPadX * 2),
-            align: col.align || 'left',
-            lineGap,
-          });
-          if (h > maxHeaderH) maxHeaderH = h;
-        });
-
-        const headerHeight = Math.max(22, Math.ceil(maxHeaderH) + cellPadY * 2);
-        doc.rect(32, topY, usableWidth, headerHeight).fill('#D95800');
-
-        report.columns.forEach((col, idx) => {
-          doc
-            .fillColor('#ffffff')
-            .fontSize(7.5)
-            .font('Helvetica-Bold')
-            .text(this.pdfSafeText(col.label), colOffsets[idx] + cellPadX, topY + cellPadY, {
-              width: Math.max(12, colWidths[idx] - cellPadX * 2),
-              align: col.align || 'left',
-              lineGap,
-            });
-        });
-
-        return topY + headerHeight;
-      };
-
-      y = drawTableHeader(y);
-
-      // Table Rows with dynamic height calculation (prevents multi-line overlap)
       const bottomLimit = doc.page.height - 36;
 
-      report.rows.forEach((row, rowIndex) => {
-        doc.font('Helvetica').fontSize(7.5);
+      // Render Charts section when viewMode is 'charts' or 'both'
+      if (includeCharts) {
+        if (options.chartImages && options.chartImages.length > 0) {
+          y = this.drawPdfCapturedCharts(
+            doc,
+            options.chartImages,
+            y,
+            usableWidth,
+            !includeTable
+          );
+        } else {
+          const prevY = y;
+          y = this.drawPdfVisualSummary(doc, report, y, usableWidth);
+          if (!includeTable && y === prevY) {
+            // Empty charts-only state
+            doc.rect(32, y, usableWidth, 70).fillAndStroke('#faf9f7', '#e5e2de');
+            doc
+              .fillColor('#6f6965')
+              .font('Helvetica')
+              .fontSize(9)
+              .text(
+                'No chart data available for the selected report filters.',
+                42,
+                y + 28,
+                { width: usableWidth - 20, align: 'center' }
+              );
+          }
+        }
+      }
 
-        const cellTexts = report.columns.map((col) => this.pdfSafeText(row[col.key]));
-        let maxCellHeight = 10;
-
-        report.columns.forEach((col, idx) => {
-          const textH = doc.heightOfString(cellTexts[idx], {
-            width: Math.max(12, colWidths[idx] - cellPadX * 2),
-            align: col.align || 'left',
-            lineGap,
-          });
-          if (textH > maxCellHeight) maxCellHeight = textH;
-        });
-
-        const rowHeight = Math.max(20, Math.ceil(maxCellHeight) + cellPadY * 2);
-
-        if (y + rowHeight > bottomLimit) {
+      // Render Table section when viewMode is 'table' or 'both'
+      if (includeTable) {
+        if (y + 70 > bottomLimit) {
           doc.addPage({ size: 'A4', layout: 'landscape', margin: 32 });
-          y = drawTableHeader(32);
+          y = 32;
         }
 
-        const rowBg = rowIndex % 2 === 0 ? '#ffffff' : '#f8f7f6';
-        doc.rect(32, y, usableWidth, rowHeight).fill(rowBg);
+        const colWidths = this.computePdfColumnWidths(doc, report, usableWidth);
+        const colOffsets: number[] = [];
+        let cursorX = 32;
+        for (const w of colWidths) {
+          colOffsets.push(cursorX);
+          cursorX += w;
+        }
 
-        // Subtle hairline bottom border between rows for crisp scanning
-        doc
-          .moveTo(32, y + rowHeight)
-          .lineTo(32 + usableWidth, y + rowHeight)
-          .lineWidth(0.4)
-          .strokeColor('#e5e2de')
-          .stroke();
+        const cellPadX = 4;
+        const cellPadY = 5;
+        const lineGap = 1.5;
 
-        report.columns.forEach((col, idx) => {
-          doc
-            .fillColor('#272524')
-            .fontSize(7.5)
-            .font('Helvetica')
-            .text(cellTexts[idx], colOffsets[idx] + cellPadX, y + cellPadY, {
+        const drawTableHeader = (topY: number): number => {
+          doc.font('Helvetica-Bold').fontSize(7.5);
+          let maxHeaderH = 10;
+          report.columns.forEach((col, idx) => {
+            const h = doc.heightOfString(this.pdfSafeText(col.label), {
               width: Math.max(12, colWidths[idx] - cellPadX * 2),
               align: col.align || 'left',
               lineGap,
             });
-        });
+            if (h > maxHeaderH) maxHeaderH = h;
+          });
 
-        y += rowHeight;
-      });
+          const headerHeight = Math.max(22, Math.ceil(maxHeaderH) + cellPadY * 2);
+          doc.rect(32, topY, usableWidth, headerHeight).fill('#D95800');
+
+          report.columns.forEach((col, idx) => {
+            doc
+              .fillColor('#ffffff')
+              .fontSize(7.5)
+              .font('Helvetica-Bold')
+              .text(this.pdfSafeText(col.label), colOffsets[idx] + cellPadX, topY + cellPadY, {
+                width: Math.max(12, colWidths[idx] - cellPadX * 2),
+                align: col.align || 'left',
+                lineGap,
+              });
+          });
+
+          return topY + headerHeight;
+        };
+
+        y = drawTableHeader(y);
+
+        // Table Rows with dynamic height calculation (prevents multi-line overlap)
+        report.rows.forEach((row, rowIndex) => {
+          doc.font('Helvetica').fontSize(7.5);
+
+          const cellTexts = report.columns.map((col) => this.pdfSafeText(row[col.key]));
+          let maxCellHeight = 10;
+
+          report.columns.forEach((col, idx) => {
+            const textH = doc.heightOfString(cellTexts[idx], {
+              width: Math.max(12, colWidths[idx] - cellPadX * 2),
+              align: col.align || 'left',
+              lineGap,
+            });
+            if (textH > maxCellHeight) maxCellHeight = textH;
+          });
+
+          const rowHeight = Math.max(20, Math.ceil(maxCellHeight) + cellPadY * 2);
+
+          if (y + rowHeight > bottomLimit) {
+            doc.addPage({ size: 'A4', layout: 'landscape', margin: 32 });
+            y = drawTableHeader(32);
+          }
+
+          const rowBg = rowIndex % 2 === 0 ? '#ffffff' : '#f8f7f6';
+          doc.rect(32, y, usableWidth, rowHeight).fill(rowBg);
+
+          // Subtle hairline bottom border between rows for crisp scanning
+          doc
+            .moveTo(32, y + rowHeight)
+            .lineTo(32 + usableWidth, y + rowHeight)
+            .lineWidth(0.4)
+            .strokeColor('#e5e2de')
+            .stroke();
+
+          report.columns.forEach((col, idx) => {
+            doc
+              .fillColor('#272524')
+              .fontSize(7.5)
+              .font('Helvetica')
+              .text(cellTexts[idx], colOffsets[idx] + cellPadX, y + cellPadY, {
+                width: Math.max(12, colWidths[idx] - cellPadX * 2),
+                align: col.align || 'left',
+                lineGap,
+              });
+          });
+
+          y += rowHeight;
+        });
+      }
 
       doc.end();
     });

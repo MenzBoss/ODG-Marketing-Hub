@@ -3,6 +3,7 @@ import { PlannerItem, PlannerStatus } from '../models/PlannerItem';
 import { Notification } from '../models/Notification';
 import { AppError } from '../utils/AppError';
 import { UserRole } from '../models/User';
+import { parseDateInput } from '../utils/kpiFormulas';
 
 interface Actor {
   userId: string;
@@ -14,7 +15,7 @@ const POPULATE_FIELDS = [
   { path: 'createdBy', select: 'name email role' },
   { path: 'channel', select: 'name category color icon' },
   { path: 'campaign', select: 'name status' },
-  { path: 'lead', select: 'leadNumber contactName company phone stage' },
+  { path: 'lead', select: 'leadNumber contactName company phone stage isDeleted' },
 ];
 
 function escapeRegex(value: string): string {
@@ -27,6 +28,17 @@ function validateOptionalObjectId(value: string | null | undefined, label: strin
     throw new AppError(`Invalid ${label} ID`, 400);
   }
   return value;
+}
+
+function getStartOfToday(): Date {
+  const now = new Date();
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+}
+
+function toLocalDayKey(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(
+    date.getDate()
+  ).padStart(2, '0')}`;
 }
 
 export class PlannerService {
@@ -60,16 +72,10 @@ export class PlannerService {
     if (query.startDate || query.endDate) {
       filter.scheduledAt = {};
       if (query.startDate) {
-        const start = new Date(query.startDate);
-        if (!Number.isNaN(start.getTime())) {
-          filter.scheduledAt.$gte = start;
-        }
+        filter.scheduledAt.$gte = parseDateInput(query.startDate, 'start');
       }
       if (query.endDate) {
-        const end = new Date(query.endDate);
-        if (!Number.isNaN(end.getTime())) {
-          filter.scheduledAt.$lte = end;
-        }
+        filter.scheduledAt.$lte = parseDateInput(query.endDate, 'end');
       }
       if (Object.keys(filter.scheduledAt).length === 0) {
         delete filter.scheduledAt;
@@ -113,8 +119,12 @@ export class PlannerService {
       PlannerItem.countDocuments({ status: 'completed' }),
     ]);
 
+    const sanitizedItems = items.map((item: any) =>
+      item.lead?.isDeleted ? { ...item, lead: null } : item
+    );
+
     return {
-      items,
+      items: sanitizedItems,
       counts: {
         scheduledPosts,
         upcomingMeetings,
@@ -128,6 +138,10 @@ export class PlannerService {
     const scheduledAt = new Date(data.scheduledAt);
     if (Number.isNaN(scheduledAt.getTime())) {
       throw new AppError('Invalid scheduled date & time', 400);
+    }
+
+    if (scheduledAt.getTime() < getStartOfToday().getTime()) {
+      throw new AppError('You cannot plan content or meetings on a past date.', 400);
     }
 
     let endAt: Date | null = null;
@@ -174,8 +188,8 @@ export class PlannerService {
 
     if (assignedTo && String(assignedTo) !== actor.userId) {
       await Notification.create({
-        user: assignedTo,
-        type: 'system',
+        recipient: assignedTo,
+        type: data.itemType === 'meeting' ? 'planner_meeting' : 'planner_content',
         title:
           data.itemType === 'meeting'
             ? 'New meeting scheduled'
@@ -212,10 +226,17 @@ export class PlannerService {
     if (data.title !== undefined) existing.title = data.title;
     if (data.description !== undefined) existing.description = data.description;
 
+    const prevAssignee = existing.assignedTo ? String(existing.assignedTo) : null;
+
     if (data.scheduledAt !== undefined) {
       const parsedStart = new Date(data.scheduledAt);
       if (Number.isNaN(parsedStart.getTime())) {
         throw new AppError('Invalid scheduled date & time', 400);
+      }
+      const prevDayKey = toLocalDayKey(existing.scheduledAt);
+      const nextDayKey = toLocalDayKey(parsedStart);
+      if (parsedStart.getTime() < getStartOfToday().getTime() && nextDayKey !== prevDayKey) {
+        throw new AppError('You cannot reschedule content or meetings to a past date.', 400);
       }
       existing.scheduledAt = parsedStart;
     }
@@ -228,11 +249,12 @@ export class PlannerService {
         if (Number.isNaN(parsedEnd.getTime())) {
           throw new AppError('Invalid end date & time', 400);
         }
-        if (parsedEnd < existing.scheduledAt) {
-          throw new AppError('End time must be after start time', 400);
-        }
         existing.endAt = parsedEnd;
       }
+    }
+
+    if (existing.endAt && existing.endAt < existing.scheduledAt) {
+      throw new AppError('End time must be after start time', 400);
     }
 
     if (data.status !== undefined) {
@@ -282,6 +304,30 @@ export class PlannerService {
 
     await existing.save();
 
+    const nextAssigneeStr = existing.assignedTo ? String(existing.assignedTo) : null;
+    if (nextAssigneeStr && nextAssigneeStr !== prevAssignee && nextAssigneeStr !== actor.userId) {
+      await Notification.create({
+        recipient: nextAssigneeStr,
+        type: existing.itemType === 'meeting' ? 'planner_meeting' : 'planner_content',
+        title:
+          existing.itemType === 'meeting'
+            ? 'Meeting assigned to you'
+            : 'Content post assigned to you',
+        message: `${existing.title} scheduled for ${existing.scheduledAt.toLocaleString()}`,
+        link: '/planner',
+      });
+    }
+
+    if (existing.status === 'completed' || existing.status === 'cancelled') {
+      await Notification.updateMany(
+        {
+          sourceKey: new RegExp(`^planner:(meeting|content):${existing._id}:`),
+          isDismissed: { $ne: true },
+        },
+        { $set: { isRead: true, isDismissed: true } }
+      );
+    }
+
     return PlannerItem.findById(existing._id).populate(POPULATE_FIELDS).lean();
   }
 
@@ -309,6 +355,13 @@ export class PlannerService {
 
     const snapshot = existing.toObject();
     await existing.deleteOne();
+    await Notification.updateMany(
+      {
+        sourceKey: new RegExp(`^planner:(meeting|content):${id}:`),
+        isDismissed: { $ne: true },
+      },
+      { $set: { isRead: true, isDismissed: true } }
+    );
     return snapshot;
   }
 }

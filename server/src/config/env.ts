@@ -12,6 +12,10 @@ const envSchema = z.object({
     .string()
     .default('true')
     .transform((v) => v === 'true'),
+  AUTO_SEED_DEMO_DATA: z
+    .string()
+    .default('false')
+    .transform((v) => v === 'true'),
   CLIENT_URL: z.string().default('http://localhost:5173'),
   JWT_ACCESS_SECRET: z.string().min(10).default('odg_super_secret_access_key_change_in_production_2026'),
   JWT_REFRESH_SECRET: z.string().min(10).default('odg_super_secret_refresh_key_change_in_production_2026'),

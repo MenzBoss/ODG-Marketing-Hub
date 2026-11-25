@@ -20,6 +20,7 @@ router.delete(
 );
 
 router.get('/:reportType/export', ReportController.exportReport);
+router.post('/:reportType/export', ReportController.exportReport);
 router.get('/:reportType', ReportController.getReport);
 
 export default router;

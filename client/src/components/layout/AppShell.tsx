@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -13,7 +13,6 @@ import {
   ShieldCheck,
   UserCircle,
   LogOut,
-  Bell,
   Menu,
   X,
   Sun,
@@ -23,9 +22,9 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
-import { apiClient } from '../../api/client';
-import { NotificationItem, UserRole } from '../../types';
+import { UserRole } from '../../types';
 import { BrandLogo } from '../common/BrandLogo';
+import { NotificationBell } from './NotificationBell';
 
 interface NavItem {
   label: string;
@@ -112,74 +111,8 @@ export const AppShell: React.FC = () => {
   const location = useLocation();
 
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
-  const [notifOpen, setNotifOpen] = useState(false);
-  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
-  const [unreadCount, setUnreadCount] = useState(0);
-  const notifRef = useRef<HTMLDivElement>(null);
 
   const pageTitle = getPageTitle(location.pathname);
-
-  const fetchNotifications = async () => {
-    try {
-      const res = await apiClient.get('/notifications');
-      setNotifications(res.data?.data?.notifications || []);
-      setUnreadCount(res.data?.data?.unreadCount || 0);
-    } catch {
-      // Ignore error
-    }
-  };
-
-  useEffect(() => {
-    fetchNotifications();
-  }, []);
-
-  useEffect(() => {
-    if (!notifOpen) return;
-    fetchNotifications();
-
-    const handlePointerDown = (e: MouseEvent) => {
-      if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
-        setNotifOpen(false);
-      }
-    };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setNotifOpen(false);
-    };
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [notifOpen]);
-
-  const handleNotificationClick = async (n: NotificationItem) => {
-    if (!n.isRead) {
-      try {
-        await apiClient.patch(`/notifications/${n._id}/read`);
-        setNotifications((prev) =>
-          prev.map((item) => (item._id === n._id ? { ...item, isRead: true } : item))
-        );
-        setUnreadCount((prev) => Math.max(0, prev - 1));
-      } catch {
-        // Ignore
-      }
-    }
-    setNotifOpen(false);
-    if (n.link) {
-      navigate(n.link);
-    }
-  };
-
-  const handleMarkAllRead = async () => {
-    try {
-      await apiClient.patch('/notifications/read-all');
-      setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
-      setUnreadCount(0);
-    } catch {
-      // Ignore
-    }
-  };
 
   const handleLogout = async () => {
     await logout();
@@ -370,71 +303,7 @@ export const AppShell: React.FC = () => {
             </button>
 
             {/* Notifications Bell */}
-            <div ref={notifRef} className="relative">
-              <button
-                type="button"
-                onClick={() => setNotifOpen((prev) => !prev)}
-                aria-label="View notifications"
-                aria-expanded={notifOpen}
-                className="relative p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-              >
-                <Bell className="w-4 h-4" />
-                {unreadCount > 0 && (
-                  <span className="absolute top-0.5 right-0.5 min-w-[16px] px-1 rounded-full bg-brand-500 text-slate-950 text-[10px] font-bold flex items-center justify-center leading-4">
-                    {unreadCount > 9 ? '9+' : unreadCount}
-                  </span>
-                )}
-              </button>
-
-              {notifOpen && (
-                <div className="popover-enter absolute right-0 mt-2 w-80 sm:w-96 rounded-2xl bg-white dark:bg-slate-900 shadow-xl border border-slate-200/90 dark:border-slate-800 overflow-hidden z-50">
-                  <div className="flex items-center justify-between px-4 py-3 border-b border-slate-100 dark:border-slate-800">
-                    <span className="text-sm font-semibold text-slate-900 dark:text-white">
-                      Notifications
-                    </span>
-                    {unreadCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={handleMarkAllRead}
-                        className="text-xs font-medium text-brand-600 dark:text-brand-400 hover:underline"
-                      >
-                        Mark all read
-                      </button>
-                    )}
-                  </div>
-                  <div className="max-h-80 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80">
-                    {notifications.length === 0 ? (
-                      <p className="p-8 text-center text-sm text-slate-500 dark:text-slate-400">
-                        You're all caught up.
-                      </p>
-                    ) : (
-                      notifications.map((n) => (
-                        <button
-                          key={n._id}
-                          type="button"
-                          onClick={() => handleNotificationClick(n)}
-                          className={`w-full text-left px-4 py-3 text-xs transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/70 ${
-                            !n.isRead
-                              ? 'bg-brand-50/60 dark:bg-brand-950/25'
-                              : 'bg-white dark:bg-slate-900'
-                          }`}
-                        >
-                          <p className="font-semibold text-slate-900 dark:text-slate-100">
-                            {n.title}
-                          </p>
-                          <p className="text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
-                            {n.message}
-                          </p>
-                          <p className="text-[11px] text-slate-400 mt-1.5">
-                            {new Date(n.createdAt).toLocaleString()}
-                          </p>
-                        </button>
-                      ))
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
+            <NotificationBell />
           </div>
         </header>
 

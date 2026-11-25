@@ -2,8 +2,10 @@ import mongoose from 'mongoose';
 import { Campaign } from '../models/Campaign';
 import { CampaignSpend } from '../models/CampaignSpend';
 import { Lead } from '../models/Lead';
+import { PlannerItem } from '../models/PlannerItem';
 import { AppError } from '../utils/AppError';
 import { escapeRegex } from '../utils/regex';
+import { parseDateInput } from '../utils/kpiFormulas';
 
 export class CampaignService {
   static async listCampaigns(query: {
@@ -132,11 +134,21 @@ export class CampaignService {
   }
 
   static async createCampaign(input: Record<string, any>, actorUserId: string) {
+    const startDate = parseDateInput(String(input.startDate), 'noon');
+    const endDate =
+      input.endDate && String(input.endDate).trim() !== ''
+        ? parseDateInput(String(input.endDate), 'noon')
+        : undefined;
+
+    if (endDate && endDate.getTime() < startDate.getTime()) {
+      throw new AppError('Campaign end date cannot be earlier than start date.', 400);
+    }
+
     const campaign = await Campaign.create({
       ...input,
-      owner: input.owner || actorUserId,
-      endDate: input.endDate ? new Date(input.endDate) : undefined,
-      startDate: new Date(input.startDate),
+      owner: input.owner && String(input.owner).trim() !== '' ? input.owner : actorUserId,
+      endDate,
+      startDate,
     });
 
     return Campaign.findById(campaign._id)
@@ -145,17 +157,28 @@ export class CampaignService {
   }
 
   static async updateCampaign(id: string, input: Record<string, any>) {
-    const existing = await Campaign.findById(id).select('channel').lean();
+    const existing = await Campaign.findById(id).select('channel startDate endDate').lean();
     if (!existing) {
       throw new AppError('Campaign not found.', 404);
     }
 
     const updateData = { ...input };
-    if (updateData.startDate) updateData.startDate = new Date(updateData.startDate);
+    if (updateData.owner === '') {
+      updateData.owner = null;
+    }
+    if (updateData.startDate) {
+      updateData.startDate = parseDateInput(String(updateData.startDate), 'noon');
+    }
     if (updateData.endDate === '' || updateData.endDate === null) {
       updateData.endDate = null;
     } else if (updateData.endDate) {
-      updateData.endDate = new Date(updateData.endDate);
+      updateData.endDate = parseDateInput(String(updateData.endDate), 'noon');
+    }
+
+    const effectiveStart = updateData.startDate || existing.startDate;
+    const effectiveEnd = updateData.endDate !== undefined ? updateData.endDate : existing.endDate;
+    if (effectiveStart && effectiveEnd && new Date(effectiveEnd) < new Date(effectiveStart)) {
+      throw new AppError('Campaign end date cannot be earlier than start date.', 400);
     }
 
     const campaign = await Campaign.findByIdAndUpdate(
@@ -189,6 +212,7 @@ export class CampaignService {
     await Promise.all([
       CampaignSpend.deleteMany({ campaign: campaignObjectId }),
       Lead.updateMany({ campaign: campaignObjectId }, { $set: { campaign: null } }),
+      PlannerItem.updateMany({ campaign: campaignObjectId }, { $set: { campaign: null } }),
     ]);
     await campaign.deleteOne();
   }
@@ -206,7 +230,7 @@ export class CampaignService {
     const spend = await CampaignSpend.create({
       campaign: campaign._id,
       channel: campaign.channel,
-      date: input.date ? new Date(input.date) : new Date(),
+      date: input.date ? parseDateInput(String(input.date), 'noon') : new Date(),
       amount: input.amount,
       note: input.note,
       loggedBy: actorUserId,

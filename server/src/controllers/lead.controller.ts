@@ -42,6 +42,7 @@ export class LeadController {
       const lead = await LeadService.createLead(req.body, {
         userId: req.user!.userId,
         name: req.user!.name,
+        role: req.user!.role,
       });
 
       await logAudit({

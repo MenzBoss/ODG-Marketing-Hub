@@ -212,7 +212,17 @@ export const DashboardHubPage: React.FC = () => {
             <Calendar className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <select
               value={preset}
-              onChange={(e) => setPreset(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setPreset(next);
+                if (next === 'custom' && (!customStart || !customEnd)) {
+                  const end = new Date();
+                  const start = new Date();
+                  start.setDate(start.getDate() - 29);
+                  setCustomStart(start.toISOString().slice(0, 10));
+                  setCustomEnd(end.toISOString().slice(0, 10));
+                }
+              }}
               aria-label="Date range"
               className="pl-8 pr-8 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 focus:outline-none"
             >
@@ -479,51 +489,68 @@ export const DashboardHubPage: React.FC = () => {
               </div>
 
               <div className="h-72 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={execData.trendSeries || []}>
-                    <defs>
-                      <linearGradient id="colorLeads" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="#FF7518" stopOpacity={0.3} />
-                        <stop offset="95%" stopColor="#FF7518" stopOpacity={0} />
-                      </linearGradient>
-                      <linearGradient id="colorWon" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="#10b981" stopOpacity={0.28} />
-                        <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#6f6965" opacity={0.14} />
-                    <XAxis dataKey="period" tick={chartTickStyle} axisLine={false} tickLine={false} />
-                    <YAxis tick={chartTickStyle} axisLine={false} tickLine={false} />
-                    <Tooltip contentStyle={tooltipStyle} />
-                    <Legend wrapperStyle={{ fontSize: '12px' }} />
-                    <Area
-                      type="monotone"
-                      dataKey="leads"
-                      name="Total leads"
-                      stroke="#FF7518"
-                      strokeWidth={2.25}
-                      fillOpacity={1}
-                      fill="url(#colorLeads)"
-                    />
-                    <Area
-                      type="monotone"
-                      dataKey="qualified"
-                      name="Qualified"
-                      stroke="#8b5cf6"
-                      strokeWidth={1.8}
-                      fillOpacity={0}
-                    />
-                    <Area
-                      type="monotone"
-                      dataKey="conversions"
-                      name="Won customers"
-                      stroke="#10b981"
-                      strokeWidth={2.25}
-                      fillOpacity={1}
-                      fill="url(#colorWon)"
-                    />
-                  </AreaChart>
-                </ResponsiveContainer>
+                {(execData.trendSeries || []).length === 0 ? (
+                  <div className="h-full flex flex-col items-center justify-center text-center rounded-xl border border-dashed border-slate-200 dark:border-slate-800 px-6">
+                    <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+                      No trend data yet
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                      Add your first leads to see enquiry and conversion growth over time.
+                    </p>
+                    <Link
+                      to="/leads"
+                      className="mt-3 text-xs font-semibold text-brand-600 dark:text-brand-400 hover:underline"
+                    >
+                      Go to Leads →
+                    </Link>
+                  </div>
+                ) : (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={execData.trendSeries || []}>
+                      <defs>
+                        <linearGradient id="colorLeads" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="5%" stopColor="#FF7518" stopOpacity={0.3} />
+                          <stop offset="95%" stopColor="#FF7518" stopOpacity={0} />
+                        </linearGradient>
+                        <linearGradient id="colorWon" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="5%" stopColor="#10b981" stopOpacity={0.28} />
+                          <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#6f6965" opacity={0.14} />
+                      <XAxis dataKey="period" tick={chartTickStyle} axisLine={false} tickLine={false} />
+                      <YAxis tick={chartTickStyle} axisLine={false} tickLine={false} />
+                      <Tooltip contentStyle={tooltipStyle} />
+                      <Legend wrapperStyle={{ fontSize: '12px' }} />
+                      <Area
+                        type="monotone"
+                        dataKey="leads"
+                        name="Total leads"
+                        stroke="#FF7518"
+                        strokeWidth={2.25}
+                        fillOpacity={1}
+                        fill="url(#colorLeads)"
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="qualified"
+                        name="Qualified"
+                        stroke="#8b5cf6"
+                        strokeWidth={1.8}
+                        fillOpacity={0}
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="conversions"
+                        name="Won customers"
+                        stroke="#10b981"
+                        strokeWidth={2.25}
+                        fillOpacity={1}
+                        fill="url(#colorWon)"
+                      />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                )}
               </div>
             </div>
 
@@ -583,42 +610,54 @@ export const DashboardHubPage: React.FC = () => {
             </div>
 
             <div className="h-80 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart
-                  data={(execData.channelPerformance || []).filter(
-                    (c: any) => c.leads > 0 || c.spend > 0
-                  )}
-                  margin={{ top: 8, right: 12, left: 0, bottom: 52 }}
-                >
-                  <CartesianGrid strokeDasharray="3 3" stroke="#6f6965" opacity={0.14} />
-                  <XAxis
-                    dataKey="name"
-                    interval={0}
-                    angle={-30}
-                    textAnchor="end"
-                    height={64}
-                    tick={chartTickStyle}
-                    axisLine={false}
-                    tickLine={false}
-                  />
-                  <YAxis tick={chartTickStyle} axisLine={false} tickLine={false} />
-                  <Tooltip contentStyle={tooltipStyle} />
-                  <Legend verticalAlign="top" height={32} wrapperStyle={{ fontSize: '12px' }} />
-                  <Bar dataKey="leads" name="Total leads" fill="#FF7518" radius={[5, 5, 0, 0]} />
-                  <Bar
-                    dataKey="qualified"
-                    name="Qualified"
-                    fill="#8b5cf6"
-                    radius={[5, 5, 0, 0]}
-                  />
-                  <Bar
-                    dataKey="won"
-                    name="Won customers"
-                    fill="#10b981"
-                    radius={[5, 5, 0, 0]}
-                  />
-                </BarChart>
-              </ResponsiveContainer>
+              {(execData.channelPerformance || []).filter((c: any) => c.leads > 0 || c.spend > 0)
+                .length === 0 ? (
+                <div className="h-full flex flex-col items-center justify-center text-center rounded-xl border border-dashed border-slate-200 dark:border-slate-800 px-6">
+                  <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+                    No channel activity in this period
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                    Leads and campaign spend logged by channel will appear here automatically.
+                  </p>
+                </div>
+              ) : (
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={(execData.channelPerformance || []).filter(
+                      (c: any) => c.leads > 0 || c.spend > 0
+                    )}
+                    margin={{ top: 8, right: 12, left: 0, bottom: 52 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke="#6f6965" opacity={0.14} />
+                    <XAxis
+                      dataKey="name"
+                      interval={0}
+                      angle={-30}
+                      textAnchor="end"
+                      height={64}
+                      tick={chartTickStyle}
+                      axisLine={false}
+                      tickLine={false}
+                    />
+                    <YAxis tick={chartTickStyle} axisLine={false} tickLine={false} />
+                    <Tooltip contentStyle={tooltipStyle} />
+                    <Legend verticalAlign="top" height={32} wrapperStyle={{ fontSize: '12px' }} />
+                    <Bar dataKey="leads" name="Total leads" fill="#FF7518" radius={[5, 5, 0, 0]} />
+                    <Bar
+                      dataKey="qualified"
+                      name="Qualified"
+                      fill="#8b5cf6"
+                      radius={[5, 5, 0, 0]}
+                    />
+                    <Bar
+                      dataKey="won"
+                      name="Won customers"
+                      fill="#10b981"
+                      radius={[5, 5, 0, 0]}
+                    />
+                  </BarChart>
+                </ResponsiveContainer>
+              )}
             </div>
           </div>
 
@@ -805,7 +844,7 @@ export const DashboardHubPage: React.FC = () => {
             </div>
           </div>
         </div>
-      ) : officerData ? (
+      ) : dashboardMode === 'officer' && officerData ? (
         /* ================= PERSONAL PERFORMANCE DASHBOARD ================= */
         <div className="space-y-7">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
@@ -932,24 +971,30 @@ export const DashboardHubPage: React.FC = () => {
                   Your assigned leads grouped by current stage.
                 </p>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                {(officerData.myStageBreakdown || []).map((s: any) => (
-                  <div
-                    key={s.stage}
-                    className="p-3.5 rounded-xl bg-slate-50/90 dark:bg-slate-950/70 border border-slate-200/70 dark:border-slate-800"
-                  >
-                    <p className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
-                      {s.stage}
-                    </p>
-                    <p className="text-lg font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
-                      {s.count} leads
-                    </p>
-                    <p className="text-xs text-brand-600 dark:text-brand-400 font-semibold tabular-nums mt-0.5">
-                      {formatCurrency(s.value, currencySymbol)}
-                    </p>
-                  </div>
-                ))}
-              </div>
+              {(officerData.myStageBreakdown || []).length === 0 ? (
+                <p className="text-sm text-slate-500 py-8 text-center">
+                  No leads assigned to you yet.
+                </p>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  {(officerData.myStageBreakdown || []).map((s: any) => (
+                    <div
+                      key={s.stage}
+                      className="p-3.5 rounded-xl bg-slate-50/90 dark:bg-slate-950/70 border border-slate-200/70 dark:border-slate-800"
+                    >
+                      <p className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
+                        {s.stage}
+                      </p>
+                      <p className="text-lg font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
+                        {s.count} leads
+                      </p>
+                      <p className="text-xs text-brand-600 dark:text-brand-400 font-semibold tabular-nums mt-0.5">
+                        {formatCurrency(s.value, currencySymbol)}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         </div>

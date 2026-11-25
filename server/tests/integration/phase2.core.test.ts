@@ -79,7 +79,7 @@ describe('Phase 2: Channels, Campaigns, Spend, Leads, Stage History & Follow-ups
       .send({
         contactName: 'Kwabena Ofori',
         company: 'Ofori Haulage Ltd',
-        phone: '+233 24 999 8877',
+        phone: '0249998877',
         email: 'kwabena@oforihaulage.com',
         location: 'Tema',
         serviceInterest: 'Fleet Management',
@@ -97,7 +97,7 @@ describe('Phase 2: Channels, Campaigns, Spend, Leads, Stage History & Follow-ups
     // Duplicate check
     const dupRes = await request(app)
       .get('/api/v1/leads/check-duplicate')
-      .query({ phone: '+233 24 999 8877' })
+      .query({ phone: '0249998877' })
       .set('Authorization', `Bearer ${officerToken}`);
 
     expect(dupRes.status).toBe(200);

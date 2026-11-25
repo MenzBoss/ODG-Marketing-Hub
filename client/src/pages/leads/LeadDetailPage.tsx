@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
   Phone,
@@ -13,6 +13,8 @@ import {
   MessageSquare,
   History,
   Tag,
+  Edit3,
+  Trash2,
 } from 'lucide-react';
 import { apiClient, getErrorMessage } from '../../api/client';
 import { ActivityItem, ActivityType, FollowUpItem, Lead } from '../../types';
@@ -44,6 +46,7 @@ const ACTIVITY_LABELS: Record<string, string> = Object.fromEntries(
 
 export const LeadDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
   const { user, settings, hasRole } = useAuth();
   const { showToast } = useToast();
   const currencySymbol = settings?.currencySymbol || '₵';
@@ -51,13 +54,9 @@ export const LeadDetailPage: React.FC = () => {
   const stageConfigs = settings?.pipelineStages || [];
   const stages = stageConfigs.map((s) => s.name);
   const stageColorMap = new Map(stageConfigs.map((s) => [s.name, s.color]));
-  const lossReasons = settings?.lossReasons || [
-    'Price',
-    'Competitor',
-    'No Response',
-    'Not Ready',
-    'Other',
-  ];
+  const lossReasons = settings?.lossReasons?.length
+    ? settings.lossReasons
+    : ['Price', 'Competitor', 'No Response', 'Not Ready', 'Other'];
 
   const [lead, setLead] = useState<Lead | null>(null);
   const [activities, setActivities] = useState<ActivityItem[]>([]);
@@ -205,6 +204,18 @@ export const LeadDetailPage: React.FC = () => {
     }
   };
 
+  const handleDeleteLead = async () => {
+    if (!lead) return;
+    if (!window.confirm(`Move "${lead.contactName}" (${lead.leadNumber}) to Trash?`)) return;
+    try {
+      await apiClient.delete(`/leads/${lead._id}`);
+      showToast('Moved to trash', 'info', `${lead.contactName} can be restored by an admin.`);
+      navigate('/leads');
+    } catch (err) {
+      showToast('Delete failed', 'error', getErrorMessage(err));
+    }
+  };
+
   if (loading) {
     return (
       <div className="space-y-4">
@@ -244,16 +255,37 @@ export const LeadDetailPage: React.FC = () => {
           All leads
         </Link>
 
-        {canEdit && (
-          <button
-            type="button"
-            onClick={() => setActModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-semibold btn-brand self-start sm:self-auto"
-          >
-            <Plus className="w-4 h-4" />
-            Log activity
-          </button>
-        )}
+        <div className="flex items-center gap-2 flex-wrap self-start sm:self-auto">
+          {canEdit && (
+            <Link
+              to={`/leads?edit=${lead._id}`}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold btn-secondary"
+            >
+              <Edit3 className="w-3.5 h-3.5" />
+              Edit lead
+            </Link>
+          )}
+          {hasRole('admin', 'manager') && (
+            <button
+              type="button"
+              onClick={handleDeleteLead}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold btn-secondary text-rose-600 dark:text-rose-400 hover:border-rose-300"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Move to trash
+            </button>
+          )}
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => setActModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-semibold btn-brand"
+            >
+              <Plus className="w-4 h-4" />
+              Log activity
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Lead Profile Header Card */}
@@ -565,7 +597,9 @@ export const LeadDetailPage: React.FC = () => {
                       </p>
                     </div>
 
-                    {f.status === 'pending' && canEdit && (
+                    {f.status === 'pending' &&
+                      (hasRole('admin', 'manager') ||
+                        (hasRole('officer') && f.assignedTo?._id === user?._id)) && (
                       <button
                         type="button"
                         onClick={() => handleCompleteFollowUp(f._id)}

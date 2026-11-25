@@ -19,6 +19,8 @@ router.put(
 router.get('/notifications', authenticate, SystemController.getNotifications);
 router.patch('/notifications/read-all', authenticate, SystemController.markAllNotificationsRead);
 router.patch('/notifications/:id/read', authenticate, SystemController.markNotificationRead);
+router.delete('/notifications/clear-read', authenticate, SystemController.clearReadNotifications);
+router.delete('/notifications/:id', authenticate, SystemController.deleteNotification);
 
 router.get(
   '/audit-logs',

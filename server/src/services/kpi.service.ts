@@ -401,7 +401,7 @@ export class KpiService {
       granularity === 'daily'
         ? '%Y-%m-%d'
         : granularity === 'weekly'
-        ? '%Y-W%V'
+        ? '%G-W%V'
         : '%Y-%m';
 
     // For monthly view, ensure we show at least the last 6 months so trends are clearly visible

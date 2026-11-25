@@ -177,7 +177,7 @@ export function resolveDateRange(query: {
   } else if (preset === 'this_year') {
     startDate = new Date(now.getFullYear(), 0, 1, 0, 0, 0, 0);
   } else if (preset === 'all') {
-    startDate = new Date(now.getFullYear(), now.getMonth() - 6, 1, 0, 0, 0, 0);
+    startDate = new Date(2000, 0, 1, 0, 0, 0, 0);
   } else {
     // Default: 30d
     startDate = new Date(startOfToday.getTime() - 29 * 24 * 60 * 60 * 1000);

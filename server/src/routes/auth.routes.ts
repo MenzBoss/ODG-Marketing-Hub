@@ -5,6 +5,7 @@ import { validateRequest } from '../middlewares/validate';
 import { authLimiter } from '../middlewares/rateLimiter';
 import {
   loginSchema,
+  registerSchema,
   forgotPasswordSchema,
   resetPasswordSchema,
   updateProfileSchema,
@@ -13,6 +14,12 @@ import {
 
 const router = Router();
 
+router.post(
+  '/register',
+  authLimiter,
+  validateRequest({ body: registerSchema }),
+  AuthController.register
+);
 router.post('/login', authLimiter, validateRequest({ body: loginSchema }), AuthController.login);
 router.post('/refresh', AuthController.refresh);
 router.post('/logout', AuthController.logout);

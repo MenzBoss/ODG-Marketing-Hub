@@ -80,4 +80,33 @@ export class UserController {
       next(err);
     }
   }
+
+  static async deleteUser(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { deletedUser, wasPending } = await UserService.deleteUser(
+        req.params.id as string,
+        req.user!.userId
+      );
+
+      await logAudit({
+        req,
+        action: 'DELETE',
+        entityType: 'User',
+        entityId: String(deletedUser._id),
+        description: wasPending
+          ? `Rejected and deleted pending signup ${deletedUser.name} (${deletedUser.email})`
+          : `Permanently deleted user ${deletedUser.name} (${deletedUser.email})`,
+      });
+
+      return sendSuccess(
+        res,
+        deletedUser,
+        wasPending
+          ? 'Pending signup rejected and deleted.'
+          : 'User account deleted safely.'
+      );
+    } catch (err) {
+      next(err);
+    }
+  }
 }

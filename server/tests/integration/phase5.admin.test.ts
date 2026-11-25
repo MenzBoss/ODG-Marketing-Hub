@@ -50,9 +50,9 @@ describe('Phase 5: Admin Settings, Audit Logs, Soft-Delete Restore, CSV Bulk Imp
   it('POST /api/v1/leads/import/preview and /import/commit bulk-imports CSV leads and skips duplicates', async () => {
     const sampleCsv = [
       'Contact Name,Company,Phone,Email,Location,Service Interest,Channel,Estimated Value,Priority,Stage',
-      'Kofi Annan,Annan Logistics,+233 24 701 9001,kofi@annanlogistics.com,Tema,Fleet Management,Google/SEO,4500,High,Qualified',
-      'Efua Sutherland,Sutherland Legal,+233 50 701 9002,efua@sutherland.com,Accra,IT Support,LinkedIn,3200,Medium,New Enquiry',
-      'Duplicate Kofi,Annan Logistics,+233 24 701 9001,kofi@annanlogistics.com,Tema,Fleet Management,Google/SEO,4500,High,Qualified',
+      'Kofi Annan,Annan Logistics,0247019001,kofi@annanlogistics.com,Tema,Fleet Management,Google/SEO,4500,High,Qualified',
+      'Efua Sutherland,Sutherland Legal,0507019002,efua@sutherland.com,Accra,IT Support,LinkedIn,3200,Medium,New Enquiry',
+      'Duplicate Kofi,Annan Logistics,0247019001,kofi@annanlogistics.com,Tema,Fleet Management,Google/SEO,4500,High,Qualified',
     ].join('\n');
 
     const previewRes = await request(app)

@@ -10,6 +10,36 @@ import { sendSuccess } from '../utils/apiResponse';
 import { logAudit } from '../services/audit.service';
 
 export class AuthController {
+  static async register(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { name, email, phone, password } = req.body;
+      const result = await AuthService.register({ name, email, phone, password });
+
+      await logAudit({
+        req,
+        actorId: String(result.user._id),
+        actorName: String(result.user.name),
+        actorEmail: String(result.user.email),
+        action: 'CREATE',
+        entityType: 'User',
+        entityId: String(result.user._id),
+        description: `New user account registered and awaiting admin approval (${result.user.email})`,
+      });
+
+      return sendSuccess(
+        res,
+        {
+          user: result.user,
+          pendingApproval: result.pendingApproval,
+        },
+        'Account created and pending administrator approval.',
+        201
+      );
+    } catch (err) {
+      next(err);
+    }
+  }
+
   static async login(req: Request, res: Response, next: NextFunction) {
     try {
       const { email, password } = req.body;

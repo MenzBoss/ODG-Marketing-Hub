@@ -65,8 +65,8 @@ export const TargetsPage: React.FC = () => {
       .then(([chRes, usrRes]) => {
         setChannels(chRes.data.data || []);
         setOfficers(
-          (usrRes.data.data || []).filter((u: User) =>
-            ['officer', 'manager'].includes(u.role)
+          (usrRes.data.data || []).filter(
+            (u: User) => u.isActive && ['admin', 'manager', 'officer'].includes(u.role)
           )
         );
       })
@@ -162,6 +162,7 @@ export const TargetsPage: React.FC = () => {
   };
 
   const handleDelete = async (id: string) => {
+    if (!window.confirm('Delete this target permanently?')) return;
     try {
       await apiClient.delete(`/targets/${id}`);
       showToast('Target removed', 'info');
@@ -441,6 +442,8 @@ export const TargetsPage: React.FC = () => {
               <input
                 type="number"
                 required
+                min={2020}
+                max={2035}
                 disabled={!!editingTarget}
                 value={year}
                 onChange={(e) => setYear(Number(e.target.value))}

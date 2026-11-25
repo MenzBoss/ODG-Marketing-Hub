@@ -28,9 +28,14 @@ export const ProfilePage: React.FC = () => {
 
   const handleProfileSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanedPhone = phone.trim();
+    if (cleanedPhone && !/^\d{10}$/.test(cleanedPhone)) {
+      showToast('Invalid phone number', 'error', 'Phone number must be exactly 10 digits.');
+      return;
+    }
     setSavingProfile(true);
     try {
-      await apiClient.patch('/auth/me/profile', { name, phone });
+      await apiClient.patch('/auth/me/profile', { name, phone: cleanedPhone });
       await refreshProfile();
       showToast('Profile updated', 'success');
     } catch (err) {
@@ -118,14 +123,17 @@ export const ProfilePage: React.FC = () => {
 
             <div>
               <label htmlFor="profile-phone" className="field-label">
-                Phone number
+                Phone number (10 digits)
               </label>
               <input
                 id="profile-phone"
-                type="text"
+                type="tel"
+                inputMode="numeric"
+                maxLength={10}
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                className="input-field"
+                onChange={(e) => setPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                className="input-field tabular-nums"
+                placeholder="0240000000"
               />
             </div>
 

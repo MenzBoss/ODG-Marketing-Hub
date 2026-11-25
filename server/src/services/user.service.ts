@@ -1,6 +1,12 @@
 import bcrypt from 'bcryptjs';
-import { FilterQuery } from 'mongoose';
+import mongoose, { FilterQuery } from 'mongoose';
 import { User, IUser, UserRole } from '../models/User';
+import { Lead } from '../models/Lead';
+import { Campaign } from '../models/Campaign';
+import { FollowUp } from '../models/FollowUp';
+import { PlannerItem } from '../models/PlannerItem';
+import { Target } from '../models/Target';
+import { Notification } from '../models/Notification';
 import { AppError } from '../utils/AppError';
 import { escapeRegex } from '../utils/regex';
 
@@ -8,6 +14,7 @@ export interface ListUsersQuery {
   search?: string;
   role?: UserRole;
   isActive?: string;
+  approvalStatus?: string;
   page?: string | number;
   limit?: string | number;
 }
@@ -24,6 +31,12 @@ export class UserService {
       filter.role = query.role;
     }
 
+    if (query.approvalStatus === 'pending') {
+      filter.approvalStatus = 'pending';
+    } else if (query.approvalStatus === 'approved') {
+      filter.approvalStatus = { $ne: 'pending' };
+    }
+
     if (query.isActive !== undefined && query.isActive !== '') {
       filter.isActive = query.isActive === 'true';
     }
@@ -34,7 +47,7 @@ export class UserService {
     }
 
     const [users, total] = await Promise.all([
-      User.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit),
+      User.find(filter).sort({ approvalStatus: -1, createdAt: -1 }).skip(skip).limit(limit),
       User.countDocuments(filter),
     ]);
 
@@ -93,7 +106,7 @@ export class UserService {
       throw new AppError('User not found.', 404);
     }
 
-    if (actorUserId && id === actorUserId) {
+    if (actorUserId && String(user._id) === String(actorUserId)) {
       if (input.isActive === false) {
         throw new AppError('You cannot deactivate your own active administrator account.', 400);
       }
@@ -110,12 +123,16 @@ export class UserService {
       user.email = input.email.toLowerCase().trim();
     }
 
+    const wasPending = user.approvalStatus === 'pending';
+
     if (input.name !== undefined) user.name = input.name;
     if (input.phone !== undefined) user.phone = input.phone;
     if (input.role !== undefined) user.role = input.role;
     if (input.isActive !== undefined) {
       user.isActive = input.isActive;
-      if (!input.isActive) {
+      if (input.isActive) {
+        user.approvalStatus = 'approved';
+      } else {
         user.refreshTokenHash = null;
       }
     }
@@ -125,17 +142,39 @@ export class UserService {
     }
 
     await user.save();
+
+    if (wasPending && user.isActive) {
+      await Notification.create({
+        recipient: user._id,
+        type: 'system',
+        title: 'Account approved',
+        message: 'Your administrator has approved your account. Welcome to ODG Marketing Hub!',
+        link: '/',
+        isRead: false,
+      });
+    }
+
     return user.toJSON();
   }
 
   static async toggleStatus(id: string, isActive: boolean, actorUserId: string) {
-    if (id === actorUserId && !isActive) {
+    if (String(id).toLowerCase() === String(actorUserId).toLowerCase() && !isActive) {
       throw new AppError('You cannot deactivate your own active administrator account.', 400);
+    }
+
+    const existing = await User.findById(id).select('approvalStatus').lean();
+    if (!existing) {
+      throw new AppError('User not found.', 404);
     }
 
     const user = await User.findByIdAndUpdate(
       id,
-      { $set: { isActive, ...(isActive ? {} : { refreshTokenHash: null }) } },
+      {
+        $set: {
+          isActive,
+          ...(isActive ? { approvalStatus: 'approved' } : { refreshTokenHash: null }),
+        },
+      },
       { new: true }
     );
 
@@ -143,6 +182,70 @@ export class UserService {
       throw new AppError('User not found.', 404);
     }
 
+    if (existing.approvalStatus === 'pending' && isActive) {
+      await Notification.create({
+        recipient: user._id,
+        type: 'system',
+        title: 'Account approved',
+        message: 'Your administrator has approved your account. Welcome to ODG Marketing Hub!',
+        link: '/',
+        isRead: false,
+      });
+    }
+
     return user;
+  }
+
+  static async deleteUser(id: string, actorUserId: string) {
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      throw new AppError('Invalid user ID.', 400);
+    }
+
+    const user = await User.findById(id);
+    if (!user) {
+      throw new AppError('User not found.', 404);
+    }
+
+    if (String(user._id) === String(actorUserId)) {
+      throw new AppError('You cannot delete your own administrator account.', 400);
+    }
+
+    if (user.role === 'admin' && user.isActive) {
+      const otherAdmins = await User.countDocuments({
+        role: 'admin',
+        isActive: true,
+        _id: { $ne: user._id },
+      });
+      if (otherAdmins === 0) {
+        throw new AppError('Cannot delete the last active administrator account.', 400);
+      }
+    }
+
+    const wasPending = user.approvalStatus === 'pending';
+    const userObjectId = user._id;
+    const actorObjectId = new mongoose.Types.ObjectId(actorUserId);
+
+    // Safely preserve company records while removing orphaned references & personal notifications
+    await Promise.all([
+      Lead.updateMany({ assignedTo: userObjectId }, { $set: { assignedTo: null } }),
+      Campaign.updateMany({ owner: userObjectId }, { $set: { owner: null } }),
+      FollowUp.updateMany(
+        { assignedTo: userObjectId, status: 'pending' },
+        { $set: { assignedTo: actorObjectId } }
+      ),
+      PlannerItem.updateMany({ assignedTo: userObjectId }, { $set: { assignedTo: null } }),
+      Target.deleteMany({ scope: 'officer', officer: userObjectId }),
+      Notification.deleteMany({
+        $or: [
+          { recipient: userObjectId },
+          { message: new RegExp(escapeRegex(user.email), 'i') },
+        ],
+      }),
+    ]);
+
+    const snapshot = user.toJSON();
+    await user.deleteOne();
+
+    return { deletedUser: snapshot, wasPending };
   }
 }

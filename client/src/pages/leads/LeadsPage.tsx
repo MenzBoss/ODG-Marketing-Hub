@@ -40,9 +40,10 @@ import {
 export const LeadsPage: React.FC = () => {
   const { user, settings, hasRole } = useAuth();
   const { showToast } = useToast();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const canEdit = hasRole('admin', 'manager', 'officer');
   const canDelete = hasRole('admin', 'manager');
+  const canReassign = hasRole('admin', 'manager');
   const canEditLead = (lead: Lead) =>
     hasRole('admin', 'manager') ||
     (hasRole('officer') && (!lead.assignedTo || lead.assignedTo._id === user?._id));
@@ -52,20 +53,18 @@ export const LeadsPage: React.FC = () => {
   const stageConfigs = settings?.pipelineStages || [];
   const stages = stageConfigs.map((s) => s.name);
   const stageColorMap = new Map(stageConfigs.map((s) => [s.name, s.color]));
-  const serviceTypes = settings?.serviceTypes || [
-    'Vehicle Tracking',
-    'Fleet Management',
-    'IT Support',
-    'Networking',
-    'Software/Other',
-  ];
-  const lossReasons = settings?.lossReasons || [
-    'Price',
-    'Competitor',
-    'No Response',
-    'Not Ready',
-    'Other',
-  ];
+  const serviceTypes = settings?.serviceTypes?.length
+    ? settings.serviceTypes
+    : [
+        'Vehicle Tracking',
+        'Fleet Management',
+        'IT Support',
+        'Networking',
+        'Software/Other',
+      ];
+  const lossReasons = settings?.lossReasons?.length
+    ? settings.lossReasons
+    : ['Price', 'Competitor', 'No Response', 'Not Ready', 'Other'];
 
   const [viewMode, setViewMode] = useState<'kanban' | 'table'>('kanban');
   const [leads, setLeads] = useState<Lead[]>([]);
@@ -94,8 +93,9 @@ export const LeadsPage: React.FC = () => {
   );
 
   useEffect(() => {
-    if (searchParams.get('staleOnly') === 'true') {
-      setStaleOnly(true);
+    const isStale = searchParams.get('staleOnly') === 'true';
+    setStaleOnly(isStale);
+    if (isStale) {
       setShowMoreFilters(true);
     }
   }, [searchParams]);
@@ -110,6 +110,17 @@ export const LeadsPage: React.FC = () => {
 
   const hasAnyFilters = Boolean(search || stageFilter || activeExtraFilterCount > 0);
 
+  const toggleStaleOnly = (checked: boolean) => {
+    setStaleOnly(checked);
+    const nextParams = new URLSearchParams(searchParams);
+    if (checked) {
+      nextParams.set('staleOnly', 'true');
+    } else {
+      nextParams.delete('staleOnly');
+    }
+    setSearchParams(nextParams, { replace: true });
+  };
+
   const clearAllFilters = () => {
     setSearch('');
     setChannelFilter('');
@@ -117,7 +128,7 @@ export const LeadsPage: React.FC = () => {
     setOfficerFilter('');
     setServiceFilter('');
     setPriorityFilter('');
-    setStaleOnly(false);
+    toggleStaleOnly(false);
   };
 
   // Sorting & Column visibility
@@ -309,18 +320,23 @@ export const LeadsPage: React.FC = () => {
 
   const handleSaveLead = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanedPhone = phone.trim();
+    if (!/^\d{10}$/.test(cleanedPhone)) {
+      showToast('Invalid phone number', 'error', 'Phone number must be exactly 10 digits.');
+      return;
+    }
     setSavingLead(true);
     try {
       const payload: Record<string, unknown> = {
         contactName,
         company,
-        phone,
+        phone: cleanedPhone,
         email,
         location,
         serviceInterest,
         channel: channelId,
         campaign: campaignId || null,
-        assignedTo: assignedTo || null,
+        assignedTo: canReassign ? assignedTo || null : editingLead ? assignedTo || null : user?._id || null,
         estimatedValue: Number(estimatedValue) || 0,
         priority,
         stage,
@@ -403,14 +419,40 @@ export const LeadsPage: React.FC = () => {
   };
 
   const handleDeleteLead = async (lead: Lead) => {
+    if (!window.confirm(`Move "${lead.contactName}" (${lead.leadNumber}) to Trash?`)) return;
     try {
       await apiClient.delete(`/leads/${lead._id}`);
       showToast('Moved to trash', 'info', `${lead.contactName} can be restored by an admin.`);
-      fetchLeads(meta.page);
+      const nextPage = leads.length === 1 && meta.page > 1 ? meta.page - 1 : meta.page;
+      fetchLeads(nextPage);
     } catch (err) {
       showToast('Delete failed', 'error', getErrorMessage(err));
     }
   };
+
+  // Support deep-link editing from LeadDetailPage via /leads?edit=<leadId>
+  useEffect(() => {
+    const editId = searchParams.get('edit');
+    if (!editId) return;
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('edit');
+    setSearchParams(nextParams, { replace: true });
+
+    const existing = leads.find((l) => l._id === editId);
+    if (existing) {
+      openEditModal(existing);
+    } else {
+      apiClient
+        .get(`/leads/${editId}`)
+        .then((res) => {
+          if (res.data?.data?.lead) {
+            openEditModal(res.data.data.lead);
+          }
+        })
+        .catch(() => {});
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams]);
 
   const handleSort = (column: string, label: string) => {
     const nextDir: 'asc' | 'desc' = sortBy === column && sortOrder === 'asc' ? 'desc' : 'asc';
@@ -637,7 +679,7 @@ export const LeadsPage: React.FC = () => {
               <input
                 type="checkbox"
                 checked={staleOnly}
-                onChange={(e) => setStaleOnly(e.target.checked)}
+                onChange={(e) => toggleStaleOnly(e.target.checked)}
                 className="rounded border-slate-300"
               />
               <span>Quiet leads ({settings?.staleLeadDays || 7}+ days)</span>
@@ -1177,15 +1219,25 @@ export const LeadsPage: React.FC = () => {
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
             <div>
-              <label className="field-label">Phone number *</label>
+              <label className="field-label">Phone number * (10 digits)</label>
               <input
                 type="tel"
+                inputMode="numeric"
                 required
+                minLength={10}
+                maxLength={10}
+                pattern="\d{10}"
+                title="Phone number must be exactly 10 digits"
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                className="input-field"
-                placeholder="+233 24 000 0000"
+                onChange={(e) => setPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                className="input-field tabular-nums"
+                placeholder="0240000000"
               />
+              {phone.length > 0 && phone.length < 10 && (
+                <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-1 tabular-nums">
+                  {phone.length}/10 digits entered
+                </p>
+              )}
             </div>
 
             <div>
@@ -1233,15 +1285,26 @@ export const LeadsPage: React.FC = () => {
               <select
                 required
                 value={channelId}
-                onChange={(e) => setChannelId(e.target.value)}
+                onChange={(e) => {
+                  const nextChannel = e.target.value;
+                  setChannelId(nextChannel);
+                  if (campaignId) {
+                    const matched = campaigns.find((c) => c._id === campaignId);
+                    if (matched && matched.channel?._id !== nextChannel) {
+                      setCampaignId('');
+                    }
+                  }
+                }}
                 className="input-field"
               >
                 <option value="">Select source...</option>
-                {channels.map((ch) => (
-                  <option key={ch._id} value={ch._id}>
-                    {ch.name} ({ch.category})
-                  </option>
-                ))}
+                {channels
+                  .filter((ch) => ch.status === 'active' || ch._id === channelId)
+                  .map((ch) => (
+                    <option key={ch._id} value={ch._id}>
+                      {ch.name} ({ch.category})
+                    </option>
+                  ))}
               </select>
             </div>
 
@@ -1253,11 +1316,13 @@ export const LeadsPage: React.FC = () => {
                 className="input-field"
               >
                 <option value="">None / Organic</option>
-                {campaigns.map((camp) => (
-                  <option key={camp._id} value={camp._id}>
-                    {camp.name}
-                  </option>
-                ))}
+                {campaigns
+                  .filter((camp) => !channelId || camp.channel?._id === channelId || camp._id === campaignId)
+                  .map((camp) => (
+                    <option key={camp._id} value={camp._id}>
+                      {camp.name}
+                    </option>
+                  ))}
               </select>
             </div>
           </div>
@@ -1291,16 +1356,29 @@ export const LeadsPage: React.FC = () => {
             <div>
               <label className="field-label">Assigned to</label>
               <select
-                value={assignedTo}
+                value={canReassign ? assignedTo : editingLead ? assignedTo : user?._id || ''}
+                disabled={!canReassign}
                 onChange={(e) => setAssignedTo(e.target.value)}
-                className="input-field"
+                className="input-field disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                <option value="">Unassigned</option>
-                {officers.map((off) => (
-                  <option key={off._id} value={off._id}>
-                    {off.name}
+                {canReassign ? (
+                  <>
+                    <option value="">Unassigned</option>
+                    {officers
+                      .filter((off) => off.isActive || off._id === assignedTo)
+                      .map((off) => (
+                        <option key={off._id} value={off._id}>
+                          {off.name}
+                        </option>
+                      ))}
+                  </>
+                ) : (
+                  <option value={editingLead ? assignedTo : user?._id || ''}>
+                    {editingLead
+                      ? editingLead.assignedTo?.name || user?.name || 'Assigned to you'
+                      : user?.name || 'Assigned to you'}
                   </option>
-                ))}
+                )}
               </select>
             </div>
 

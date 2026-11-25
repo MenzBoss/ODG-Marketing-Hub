@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   FileText,
   FileSpreadsheet,
@@ -21,6 +21,8 @@ import { Channel, User } from '../../types';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { Modal } from '../../components/common/Modal';
+import { ReportVisualizations } from '../../components/reports/ReportVisualizations';
+import { captureReportCharts } from '../../utils/captureReportCharts';
 
 interface ReportDefinition {
   id: string;
@@ -122,6 +124,8 @@ export const ReportsHubPage: React.FC = () => {
   const [reportData, setReportData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [exportingFormat, setExportingFormat] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'both' | 'charts' | 'table'>('both');
+  const chartsContainerRef = useRef<HTMLDivElement | null>(null);
 
   // Save Preset Modal
   const [presetModalOpen, setPresetModalOpen] = useState(false);
@@ -219,22 +223,42 @@ export const ReportsHubPage: React.FC = () => {
 
     setExportingFormat(format);
     try {
-      const res = await apiClient.get(`/reports/${selectedReport}/export`, {
-        params: {
-          format,
-          preset,
-          startDate: preset === 'custom' ? startDate : undefined,
-          endDate: preset === 'custom' ? endDate : undefined,
-          channel: filterSupport.channel ? channelFilter || undefined : undefined,
-          stage: filterSupport.stage ? stageFilter || undefined : undefined,
-          officer: filterSupport.officer ? officerFilter || undefined : undefined,
-          serviceInterest: filterSupport.serviceInterest ? serviceFilter || undefined : undefined,
-        },
-        responseType: 'blob',
-      });
+      const commonFilters = {
+        format,
+        preset,
+        startDate: preset === 'custom' ? startDate : undefined,
+        endDate: preset === 'custom' ? endDate : undefined,
+        channel: filterSupport.channel ? channelFilter || undefined : undefined,
+        stage: filterSupport.stage ? stageFilter || undefined : undefined,
+        officer: filterSupport.officer ? officerFilter || undefined : undefined,
+        serviceInterest: filterSupport.serviceInterest ? serviceFilter || undefined : undefined,
+      };
+
+      let res;
+      if (format === 'pdf') {
+        const chartImages =
+          viewMode !== 'table'
+            ? await captureReportCharts(chartsContainerRef.current)
+            : [];
+        res = await apiClient.post(
+          `/reports/${selectedReport}/export`,
+          {
+            ...commonFilters,
+            viewMode,
+            chartImages,
+          },
+          { responseType: 'blob' }
+        );
+      } else {
+        res = await apiClient.get(`/reports/${selectedReport}/export`, {
+          params: commonFilters,
+          responseType: 'blob',
+        });
+      }
 
       const ext = format === 'xlsx' ? 'xlsx' : format;
-      const filename = `odg-${selectedReport}-${new Date().toISOString().slice(0, 10)}.${ext}`;
+      const modeSuffix = format === 'pdf' && viewMode !== 'both' ? `-${viewMode}` : '';
+      const filename = `odg-${selectedReport}${modeSuffix}-${new Date().toISOString().slice(0, 10)}.${ext}`;
       const blob =
         res.data instanceof Blob
           ? res.data
@@ -306,6 +330,7 @@ export const ReportsHubPage: React.FC = () => {
   };
 
   const handleDeletePreset = async (id: string) => {
+    if (!window.confirm('Delete this saved report view?')) return;
     try {
       const res = await apiClient.delete(`/reports/presets/${id}`);
       setSavedPresets(res.data.data || []);
@@ -371,7 +396,13 @@ export const ReportsHubPage: React.FC = () => {
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold btn-brand"
           >
             <FileText className="w-4 h-4" />
-            {exportingFormat === 'pdf' ? 'Generating PDF...' : 'Download PDF'}
+            {exportingFormat === 'pdf'
+              ? 'Generating PDF...'
+              : viewMode === 'charts'
+              ? 'Download Charts PDF'
+              : viewMode === 'table'
+              ? 'Download Table PDF'
+              : 'Download PDF'}
           </button>
         </div>
       </div>
@@ -456,10 +487,20 @@ export const ReportsHubPage: React.FC = () => {
                 <label className="field-label">Date range</label>
                 <select
                   value={preset}
-                  onChange={(e) => setPreset(e.target.value)}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setPreset(next);
+                    if (next === 'custom' && (!startDate || !endDate)) {
+                      const end = new Date();
+                      const start = new Date();
+                      start.setDate(start.getDate() - 29);
+                      setStartDate(start.toISOString().slice(0, 10));
+                      setEndDate(end.toISOString().slice(0, 10));
+                    }
+                  }}
                   className="input-field py-2 text-xs"
                 >
-                  <option value="all">Last 6 months</option>
+                  <option value="all">All time</option>
                   <option value="today">Today</option>
                   <option value="7d">Last 7 days</option>
                   <option value="30d">Last 30 days</option>
@@ -574,7 +615,7 @@ export const ReportsHubPage: React.FC = () => {
           ) : (
             <div className="surface-card overflow-hidden">
               <div className="p-6 border-b border-slate-100 dark:border-slate-800/80 space-y-5">
-                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                   <div>
                     <h2 className="text-lg font-bold text-slate-900 dark:text-white">
                       {reportData.title}
@@ -583,10 +624,35 @@ export const ReportsHubPage: React.FC = () => {
                       {reportData.subtitle || activeDef?.shortDesc}
                     </p>
                   </div>
-                  <span className="text-xs text-slate-400 tabular-nums shrink-0">
-                    {reportData.rows?.length || 0} rows ·{' '}
-                    {new Date(reportData.generatedAt).toLocaleTimeString()}
-                  </span>
+
+                  <div className="flex items-center gap-3 flex-wrap shrink-0">
+                    <div className="inline-flex rounded-xl p-0.5 bg-slate-100 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 text-xs">
+                      {(
+                        [
+                          { key: 'both', label: 'Charts & Table' },
+                          { key: 'charts', label: 'Charts' },
+                          { key: 'table', label: 'Table' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          onClick={() => setViewMode(opt.key)}
+                          className={`px-2.5 py-1 rounded-lg font-semibold transition-colors ${
+                            viewMode === opt.key
+                              ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                              : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    <span className="text-xs text-slate-400 tabular-nums">
+                      {reportData.rows?.length || 0} rows ·{' '}
+                      {new Date(reportData.generatedAt).toLocaleTimeString()}
+                    </span>
+                  </div>
                 </div>
 
                 {reportData.highlights && reportData.highlights.length > 0 && (
@@ -613,8 +679,15 @@ export const ReportsHubPage: React.FC = () => {
                     })}
                   </div>
                 )}
+
+                {viewMode !== 'table' && (
+                  <div ref={chartsContainerRef}>
+                    <ReportVisualizations reportType={selectedReport} reportData={reportData} />
+                  </div>
+                )}
               </div>
 
+              {viewMode !== 'charts' && (
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
@@ -673,6 +746,7 @@ export const ReportsHubPage: React.FC = () => {
                   </tbody>
                 </table>
               </div>
+              )}
             </div>
           )}
         </div>

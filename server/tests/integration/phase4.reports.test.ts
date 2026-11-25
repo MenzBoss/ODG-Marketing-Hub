@@ -104,4 +104,54 @@ describe('Phase 4: 9 Reports & PDF, Excel (.xlsx), CSV Exports API', () => {
 
     expect(delRes.status).toBe(200);
   });
+
+  it('POST /api/v1/reports/:type/export respects viewMode (charts, table, both) and embeds captured chart images', async () => {
+    // 1x1 valid PNG pixel
+    const samplePng =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+
+    const [chartsOnlyRes, tableOnlyRes, bothRes] = await Promise.all([
+      request(app)
+        .post('/api/v1/reports/channel-performance/export')
+        .set('Authorization', `Bearer ${managerToken}`)
+        .send({
+          format: 'pdf',
+          preset: 'all',
+          viewMode: 'charts',
+          chartImages: [
+            { title: 'Leads by Channel', subtitle: 'Preview chart', imageDataUrl: samplePng },
+          ],
+        }),
+      request(app)
+        .post('/api/v1/reports/channel-performance/export')
+        .set('Authorization', `Bearer ${managerToken}`)
+        .send({
+          format: 'pdf',
+          preset: 'all',
+          viewMode: 'table',
+        }),
+      request(app)
+        .post('/api/v1/reports/channel-performance/export')
+        .set('Authorization', `Bearer ${managerToken}`)
+        .send({
+          format: 'pdf',
+          preset: 'all',
+          viewMode: 'both',
+          chartImages: [
+            { title: 'Leads by Channel', subtitle: 'Preview chart', imageDataUrl: samplePng },
+          ],
+        }),
+    ]);
+
+    expect(chartsOnlyRes.status).toBe(200);
+    expect(chartsOnlyRes.headers['content-type']).toContain('application/pdf');
+    expect(chartsOnlyRes.headers['content-disposition']).toContain('-charts-');
+
+    expect(tableOnlyRes.status).toBe(200);
+    expect(tableOnlyRes.headers['content-type']).toContain('application/pdf');
+    expect(tableOnlyRes.headers['content-disposition']).toContain('-table-');
+
+    expect(bothRes.status).toBe(200);
+    expect(bothRes.headers['content-type']).toContain('application/pdf');
+  });
 });

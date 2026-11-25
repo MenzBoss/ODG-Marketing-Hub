@@ -7,6 +7,7 @@ export interface User {
   phone?: string;
   role: UserRole;
   isActive: boolean;
+  approvalStatus?: 'approved' | 'pending';
   avatarUrl?: string;
   lastLoginAt?: string;
   createdAt: string;
@@ -256,9 +257,18 @@ export interface FollowUpItem {
   createdAt: string;
 }
 
+export type NotificationType =
+  | 'lead_assigned'
+  | 'deal_won'
+  | 'followup_due'
+  | 'followup_overdue'
+  | 'planner_content'
+  | 'planner_meeting'
+  | 'system';
+
 export interface NotificationItem {
   _id: string;
-  type: 'lead_assigned' | 'followup_due' | 'followup_overdue' | 'system';
+  type: NotificationType;
   title: string;
   message: string;
   link?: string;
