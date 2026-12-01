@@ -19,6 +19,7 @@ import {
   Moon,
   Kanban,
   Trash2,
+  MessageSquareText,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
@@ -37,6 +38,7 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { label: 'Dashboard', to: '/', icon: LayoutDashboard, section: 'core' },
   { label: 'Leads', to: '/leads', icon: Kanban, section: 'core' },
+  { label: 'SMS', to: '/sms', icon: MessageSquareText, section: 'core' },
   { label: 'Follow-ups', to: '/follow-ups', icon: CalendarClock, section: 'core' },
   { label: 'Planner', to: '/planner', icon: CalendarDays, section: 'core' },
   { label: 'Channels', to: '/channels', icon: Compass, section: 'core' },
@@ -90,6 +92,7 @@ const getPageTitle = (pathname: string): string => {
   if (pathname === '/') return 'Dashboard';
   if (pathname.startsWith('/leads/')) return 'Lead Details';
   if (pathname.startsWith('/leads')) return 'Leads';
+  if (pathname.startsWith('/sms')) return 'Customer SMS';
   if (pathname.startsWith('/follow-ups')) return 'Follow-ups';
   if (pathname.startsWith('/planner')) return 'Planner';
   if (pathname.startsWith('/channels')) return 'Channels';

@@ -96,13 +96,11 @@ export const openApiSpec = {
         properties: {
           toStage: {
             type: 'string',
-            example: 'Qualified',
+            example: 'Proposal / Negotiation',
             enum: [
               'New Enquiry',
               'Contacted',
-              'Qualified',
-              'Demo/Quotation Sent',
-              'Negotiation',
+              'Proposal / Negotiation',
               'Won (Converted)',
               'Lost',
             ],

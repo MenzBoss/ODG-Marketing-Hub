@@ -11,6 +11,7 @@ import {
   Clock,
   Plus,
   MessageSquare,
+  MessageSquareText,
   History,
   Tag,
   Edit3,
@@ -21,6 +22,7 @@ import { ActivityItem, ActivityType, FollowUpItem, Lead } from '../../types';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { Modal } from '../../components/common/Modal';
+import { SendSmsModal } from '../../components/sms/SendSmsModal';
 import {
   formatCurrency,
   formatDate,
@@ -31,6 +33,7 @@ import {
 
 const ACTIVITY_TYPES: Array<{ value: ActivityType; label: string }> = [
   { value: 'call', label: 'Phone call' },
+  { value: 'sms', label: 'SMS message' },
   { value: 'whatsapp', label: 'WhatsApp message' },
   { value: 'email', label: 'Email' },
   { value: 'meeting', label: 'Client meeting' },
@@ -71,6 +74,7 @@ export const LeadDetailPage: React.FC = () => {
 
   // Log Activity Modal
   const [actModalOpen, setActModalOpen] = useState(false);
+  const [smsModalOpen, setSmsModalOpen] = useState(false);
   const [actType, setActType] = useState<ActivityType>('call');
   const [actSubject, setActSubject] = useState('');
   const [actDesc, setActDesc] = useState('');
@@ -167,7 +171,10 @@ export const LeadDetailPage: React.FC = () => {
           ? {
               scheduleFollowUp: {
                 dueDate: nextDueDate,
-                type: actType === 'note' || actType === 'quotation_sent' ? 'call' : actType,
+                type:
+                  actType === 'note' || actType === 'quotation_sent' || actType === 'sms'
+                    ? 'call'
+                    : actType,
                 priority: lead.priority,
                 title: nextTitle,
               },
@@ -273,6 +280,16 @@ export const LeadDetailPage: React.FC = () => {
             >
               <Trash2 className="w-3.5 h-3.5" />
               Move to trash
+            </button>
+          )}
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => setSmsModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-sky-600 hover:bg-sky-500 text-white shadow-sm transition-colors"
+            >
+              <MessageSquareText className="w-3.5 h-3.5" />
+              Send SMS
             </button>
           )}
           {canEdit && (
@@ -498,7 +515,14 @@ export const LeadDetailPage: React.FC = () => {
                   >
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="px-2.5 py-0.5 rounded-full bg-brand-50 dark:bg-brand-950/60 text-brand-700 dark:text-brand-300 text-xs font-medium">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium ${
+                            act.type === 'sms'
+                              ? 'bg-sky-50 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 border border-sky-200/70 dark:border-sky-800/80'
+                              : 'bg-brand-50 dark:bg-brand-950/60 text-brand-700 dark:text-brand-300'
+                          }`}
+                        >
+                          {act.type === 'sms' && <MessageSquareText className="w-3 h-3" />}
                           {ACTIVITY_LABELS[act.type] || act.type.replace('_', ' ')}
                         </span>
                         <h4 className="text-sm font-semibold text-slate-900 dark:text-white">
@@ -799,6 +823,14 @@ export const LeadDetailPage: React.FC = () => {
           </div>
         </form>
       </Modal>
+
+      {/* Send 1-to-1 SMS Modal (Hubtel) */}
+      <SendSmsModal
+        isOpen={smsModalOpen}
+        onClose={() => setSmsModalOpen(false)}
+        lead={lead}
+        onSent={fetchLeadDetails}
+      />
     </div>
   );
 };

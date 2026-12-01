@@ -1,0 +1,951 @@
+import crypto from 'crypto';
+import mongoose from 'mongoose';
+import { env } from '../config/env';
+import { logger } from '../config/logger';
+import { Lead, ILead } from '../models/Lead';
+import { Activity } from '../models/Activity';
+import { Setting } from '../models/Setting';
+import { SmsMessage, ISmsMessage, SmsMode } from '../models/SmsMessage';
+import {
+  DEFAULT_SMS_TEMPLATES,
+  ISmsTemplate,
+  SmsTemplate,
+  SmsTemplateCategory,
+} from '../models/SmsTemplate';
+import { AppError } from '../utils/AppError';
+import { escapeRegex } from '../utils/regex';
+import {
+  calculateSmsMetrics,
+  normalizeGhanaPhone,
+  SENDER_ID_REGEX,
+} from '../validators/sms.validator';
+
+export interface SmsActor {
+  userId: string;
+  name: string;
+  email?: string;
+  role: string;
+}
+
+interface HubtelSingleResult {
+  ok: boolean;
+  messageId: string | null;
+  status: number | null;
+  statusDescription: string;
+  rate: number | null;
+  networkId: string | null;
+}
+
+interface HubtelBatchItemResult {
+  recipient: string;
+  messageId: string | null;
+}
+
+interface HubtelBatchResult {
+  ok: boolean;
+  batchId: string | null;
+  status: number | null;
+  statusDescription: string;
+  items: HubtelBatchItemResult[];
+}
+
+interface ResolvedBulkRecipient {
+  lead: ILead;
+  displayPhone: string;
+  msisdn: string;
+}
+
+const HUBTEL_BATCH_CHUNK_SIZE = 100;
+const MAX_BULK_RECIPIENTS = 500;
+
+function getGatewayCredentials() {
+  const clientId = (env.HUBTEL_CLIENT_ID || '').trim();
+  const clientSecret = (env.HUBTEL_CLIENT_SECRET || '').trim();
+  const configured = Boolean(clientId && clientSecret);
+  return { clientId, clientSecret, configured };
+}
+
+function resolveGatewayMode(): { mode: SmsMode; configured: boolean } {
+  const { configured } = getGatewayCredentials();
+
+  if (env.HUBTEL_SMS_MODE === 'sandbox') {
+    return { mode: 'sandbox', configured };
+  }
+  if (env.HUBTEL_SMS_MODE === 'live') {
+    if (!configured) {
+      throw new AppError(
+        'Hubtel SMS is set to live mode, but HUBTEL_CLIENT_ID or HUBTEL_CLIENT_SECRET is missing in server/.env.',
+        503
+      );
+    }
+    return { mode: 'live', configured: true };
+  }
+
+  return { mode: configured ? 'live' : 'sandbox', configured };
+}
+
+function buildHubtelAuthHeader(): string {
+  const { clientId, clientSecret } = getGatewayCredentials();
+  const token = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
+  return `Basic ${token}`;
+}
+
+function getHubtelBaseUrl(): string {
+  return (env.HUBTEL_SMS_BASE_URL || 'https://sms.hubtel.com/v1/messages').replace(/\/+$/, '');
+}
+
+async function resolveSenderId(requested?: string): Promise<string> {
+  const trimmedReq = String(requested || '').trim();
+  if (trimmedReq) {
+    if (!SENDER_ID_REGEX.test(trimmedReq)) {
+      throw new AppError('Sender ID must be 2 to 11 alphanumeric characters.', 400);
+    }
+    return trimmedReq;
+  }
+
+  const settings = await Setting.findOne({ key: 'global' }).select('smsSenderId').lean();
+  const configured = String((settings as { smsSenderId?: string } | null)?.smsSenderId || '').trim();
+  if (configured && SENDER_ID_REGEX.test(configured)) {
+    return configured;
+  }
+
+  const fromEnv = String(env.HUBTEL_SENDER_ID || 'ODGHub').trim();
+  return SENDER_ID_REGEX.test(fromEnv) ? fromEnv : 'ODGHub';
+}
+
+async function dispatchHubtelSingle(params: {
+  from: string;
+  to: string;
+  content: string;
+  mode: SmsMode;
+}): Promise<HubtelSingleResult> {
+  if (params.mode === 'sandbox') {
+    return {
+      ok: true,
+      messageId: `sim-${crypto.randomUUID()}`,
+      status: 0,
+      statusDescription:
+        'Simulated in Hubtel Sandbox mode (add HUBTEL_CLIENT_ID & HUBTEL_CLIENT_SECRET in server/.env to send live SMS)',
+      rate: 0,
+      networkId: 'SIMULATED',
+    };
+  }
+
+  const url = `${getHubtelBaseUrl()}/send`;
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: buildHubtelAuthHeader(),
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        From: params.from,
+        To: params.to,
+        Content: params.content,
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+
+    const rawText = await response.text();
+    let payload: Record<string, any> = {};
+    try {
+      payload = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      payload = { statusDescription: rawText || response.statusText };
+    }
+
+    const statusCode =
+      typeof payload.status === 'number' ? payload.status : response.ok ? 0 : response.status;
+    const ok = response.ok && statusCode === 0;
+
+    return {
+      ok,
+      messageId: payload.messageId || payload.MessageId || null,
+      status: statusCode,
+      statusDescription:
+        payload.statusDescription ||
+        payload.StatusDescription ||
+        payload.message ||
+        payload.Message ||
+        (ok ? 'Request submitted successfully' : `Hubtel error (HTTP ${response.status})`),
+      rate: typeof payload.rate === 'number' ? payload.rate : null,
+      networkId: payload.networkId || payload.NetworkId || null,
+    };
+  } catch (err: any) {
+    logger.error('Hubtel single SMS request failed:', err);
+    return {
+      ok: false,
+      messageId: null,
+      status: -1,
+      statusDescription: err?.message || 'Failed to connect to Hubtel SMS gateway',
+      rate: null,
+      networkId: null,
+    };
+  }
+}
+
+async function dispatchHubtelBatchChunk(params: {
+  from: string;
+  recipients: ResolvedBulkRecipient[];
+  content: string;
+  mode: SmsMode;
+}): Promise<HubtelBatchResult> {
+  if (params.mode === 'sandbox') {
+    return {
+      ok: true,
+      batchId: `sim-batch-${crypto.randomUUID()}`,
+      status: 0,
+      statusDescription:
+        'Simulated batch in Hubtel Sandbox mode (add HUBTEL_CLIENT_ID & HUBTEL_CLIENT_SECRET in server/.env to send live SMS)',
+      items: params.recipients.map((r) => ({
+        recipient: r.msisdn,
+        messageId: `sim-${crypto.randomUUID()}`,
+      })),
+    };
+  }
+
+  const endpoint = `${getHubtelBaseUrl()}/batch/simple/send`;
+  const body = {
+    From: params.from,
+    Recipients: params.recipients.map((r) => r.msisdn),
+    Content: params.content,
+  };
+
+  try {
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: buildHubtelAuthHeader(),
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(20000),
+    });
+
+    const rawText = await response.text();
+    let payload: Record<string, any> = {};
+    try {
+      payload = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      payload = { statusDescription: rawText || response.statusText };
+    }
+
+    const statusCode =
+      typeof payload.status === 'number' ? payload.status : response.ok ? 0 : response.status;
+    const ok = response.ok && statusCode === 0;
+    const dataArray = Array.isArray(payload.data) ? payload.data : [];
+
+    return {
+      ok,
+      batchId: payload.batchId || payload.BatchId || null,
+      status: statusCode,
+      statusDescription:
+        payload.statusDescription ||
+        payload.message ||
+        (ok ? 'Batch submitted to Hubtel successfully' : `Hubtel batch error (HTTP ${response.status})`),
+      items: dataArray.map((item: any) => ({
+        recipient: String(item.recipient || item.to || ''),
+        messageId: item.messageId || item.MessageId || null,
+      })),
+    };
+  } catch (err: any) {
+    logger.error('Hubtel batch SMS request failed:', err);
+    return {
+      ok: false,
+      batchId: null,
+      status: -1,
+      statusDescription: err?.message || 'Failed to connect to Hubtel batch SMS gateway',
+      items: [],
+    };
+  }
+}
+
+async function resolveBulkLeadAudience(input: {
+  leadIds?: string[];
+  filters?: {
+    stage?: string;
+    channel?: string;
+    serviceInterest?: string;
+    priority?: string;
+    assignedTo?: string;
+  };
+  content: string;
+}) {
+  const query: Record<string, any> = { isDeleted: false };
+
+  if (input.leadIds && input.leadIds.length > 0) {
+    const validIds = input.leadIds.filter((id) => mongoose.Types.ObjectId.isValid(id));
+    if (validIds.length === 0) {
+      throw new AppError('No valid lead identifiers were provided.', 400);
+    }
+    query._id = { $in: validIds };
+  } else if (input.filters) {
+    if (input.filters.stage) query.stage = input.filters.stage;
+    if (input.filters.channel) {
+      if (!mongoose.Types.ObjectId.isValid(input.filters.channel)) {
+        throw new AppError('Invalid channel filter.', 400);
+      }
+      query.channel = input.filters.channel;
+    }
+    if (input.filters.serviceInterest) query.serviceInterest = input.filters.serviceInterest;
+    if (input.filters.priority) query.priority = input.filters.priority;
+    if (input.filters.assignedTo) {
+      if (input.filters.assignedTo === 'unassigned') {
+        query.assignedTo = null;
+      } else if (mongoose.Types.ObjectId.isValid(input.filters.assignedTo)) {
+        query.assignedTo = input.filters.assignedTo;
+      } else {
+        throw new AppError('Invalid assigned officer filter.', 400);
+      }
+    }
+  }
+
+  const matchedLeads = await Lead.find(query)
+    .sort({ createdAt: -1 })
+    .limit(MAX_BULK_RECIPIENTS + 1);
+
+  if (matchedLeads.length > MAX_BULK_RECIPIENTS) {
+    throw new AppError(
+      `Bulk SMS is capped at ${MAX_BULK_RECIPIENTS} recipients per batch. Narrow your filters and try again.`,
+      400
+    );
+  }
+
+  const recipients: ResolvedBulkRecipient[] = [];
+  const seenMsisdns = new Set<string>();
+  let skippedInvalidCount = 0;
+  let skippedDuplicateCount = 0;
+
+  for (const lead of matchedLeads) {
+    const normalized = normalizeGhanaPhone(lead.phone);
+    if (!normalized) {
+      skippedInvalidCount += 1;
+      continue;
+    }
+    if (seenMsisdns.has(normalized.msisdn)) {
+      skippedDuplicateCount += 1;
+      continue;
+    }
+    seenMsisdns.add(normalized.msisdn);
+
+    recipients.push({
+      lead,
+      displayPhone: normalized.displayPhone,
+      msisdn: normalized.msisdn,
+    });
+  }
+
+  return {
+    matchedLeadCount: matchedLeads.length,
+    recipients,
+    skippedInvalidCount,
+    skippedDuplicateCount,
+  };
+}
+
+export class SmsService {
+  static async getGatewayStatus() {
+    const { configured } = getGatewayCredentials();
+    const senderId = await resolveSenderId();
+    const effectiveMode: SmsMode =
+      env.HUBTEL_SMS_MODE === 'sandbox'
+        ? 'sandbox'
+        : env.HUBTEL_SMS_MODE === 'live'
+          ? 'live'
+          : configured
+            ? 'live'
+            : 'sandbox';
+
+    return {
+      provider: 'hubtel' as const,
+      configured,
+      mode: effectiveMode,
+      configMode: env.HUBTEL_SMS_MODE,
+      senderId,
+      baseUrl: getHubtelBaseUrl(),
+      liveReady: configured && effectiveMode === 'live',
+    };
+  }
+
+  static async sendSingleSms(
+    input: {
+      leadId?: string;
+      phone?: string;
+      recipientName?: string;
+      content: string;
+      senderId?: string;
+    },
+    actor: SmsActor
+  ): Promise<ISmsMessage> {
+    if (!['admin', 'manager', 'officer'].includes(actor.role)) {
+      throw new AppError('Your role does not have permission to send SMS messages.', 403);
+    }
+
+    let lead: ILead | null = null;
+
+    if (input.leadId) {
+      if (!mongoose.Types.ObjectId.isValid(input.leadId)) {
+        throw new AppError('Invalid lead identifier.', 400);
+      }
+      lead = await Lead.findOne({ _id: input.leadId, isDeleted: false });
+      if (!lead) {
+        throw new AppError('Lead not found.', 404);
+      }
+
+      if (
+        actor.role === 'officer' &&
+        lead.assignedTo &&
+        String(lead.assignedTo) !== actor.userId
+      ) {
+        throw new AppError('Officers can only send SMS to leads assigned to themselves.', 403);
+      }
+    } else if (actor.role === 'officer') {
+      throw new AppError(
+        'Officers can only send 1-to-1 SMS to leads assigned to themselves.',
+        403
+      );
+    }
+
+    const rawPhone = lead ? lead.phone : String(input.phone || '').trim();
+    const normalized = normalizeGhanaPhone(rawPhone);
+    if (!normalized) {
+      throw new AppError(
+        'Invalid Ghana phone number. Use a 10-digit number (e.g., 0248112233) or 233XXXXXXXXX.',
+        400
+      );
+    }
+
+    const recipientName = lead
+      ? lead.contactName
+      : String(input.recipientName || '').trim() || normalized.displayPhone;
+
+    const messageContent = input.content.trim();
+    const metrics = calculateSmsMetrics(messageContent);
+    const senderId = await resolveSenderId(input.senderId);
+    const { mode } = resolveGatewayMode();
+
+    const gatewayResult = await dispatchHubtelSingle({
+      from: senderId,
+      to: normalized.msisdn,
+      content: messageContent,
+      mode,
+    });
+
+    const status = gatewayResult.ok
+      ? mode === 'sandbox'
+        ? 'simulated'
+        : 'sent'
+      : 'failed';
+
+    let activityId: mongoose.Types.ObjectId | null = null;
+    if (lead && gatewayResult.ok) {
+      const activity = await Activity.create({
+        lead: lead._id,
+        type: 'sms',
+        subject:
+          mode === 'sandbox'
+            ? `SMS sent to ${normalized.displayPhone} (Sandbox)`
+            : `SMS sent to ${normalized.displayPhone}`,
+        description: messageContent,
+        outcome:
+          mode === 'sandbox'
+            ? `Simulated via Hubtel Sandbox (Sender: ${senderId}, ${metrics.segments} seg)`
+            : `Submitted via Hubtel (ID: ${gatewayResult.messageId || 'pending'}, Sender: ${senderId}, ${metrics.segments} seg)`,
+        performedAt: new Date(),
+        performedBy: new mongoose.Types.ObjectId(actor.userId),
+      });
+      activityId = activity._id;
+
+      await Lead.updateOne(
+        { _id: lead._id },
+        { $set: { lastContactAt: new Date() } }
+      );
+    }
+
+    const saved = await SmsMessage.create({
+      lead: lead ? lead._id : null,
+      recipientName,
+      recipientPhone: normalized.displayPhone,
+      msisdn: normalized.msisdn,
+      senderId,
+      content: messageContent,
+      segments: metrics.segments,
+      encoding: metrics.encoding,
+      sendType: 'single',
+      batchId: null,
+      provider: 'hubtel',
+      mode,
+      status,
+      providerMessageId: gatewayResult.messageId,
+      providerStatus: gatewayResult.status,
+      providerStatusDescription: gatewayResult.statusDescription,
+      providerRate: gatewayResult.rate,
+      networkId: gatewayResult.networkId,
+      sentBy: new mongoose.Types.ObjectId(actor.userId),
+      activityId,
+    });
+
+    const populated = await SmsMessage.findById(saved._id)
+      .populate('lead', 'leadNumber contactName company phone stage')
+      .populate('sentBy', 'name email role');
+
+    return populated!;
+  }
+
+  static async previewBulkSms(
+    input: {
+      leadIds?: string[];
+      filters?: {
+        stage?: string;
+        channel?: string;
+        serviceInterest?: string;
+        priority?: string;
+        assignedTo?: string;
+      };
+      content: string;
+    },
+    actor: SmsActor
+  ) {
+    if (!['admin', 'manager'].includes(actor.role)) {
+      throw new AppError('Only admins and marketing managers can send bulk SMS.', 403);
+    }
+
+    const audience = await resolveBulkLeadAudience(input);
+    const messageContent = (input.content || '').trim();
+    const perRecipientSegments = calculateSmsMetrics(messageContent || ' ').segments;
+    const totalSegments = audience.recipients.length * perRecipientSegments;
+
+    return {
+      matchedLeadCount: audience.matchedLeadCount,
+      recipientCount: audience.recipients.length,
+      skippedInvalidCount: audience.skippedInvalidCount,
+      skippedDuplicateCount: audience.skippedDuplicateCount,
+      totalSegments,
+      recipientsPreview: audience.recipients.slice(0, 25).map((r) => ({
+        leadId: r.lead._id,
+        leadNumber: r.lead.leadNumber,
+        contactName: r.lead.contactName,
+        company: r.lead.company || '',
+        phone: r.displayPhone,
+        stage: r.lead.stage,
+      })),
+    };
+  }
+
+  static async sendBulkSms(
+    input: {
+      leadIds?: string[];
+      filters?: {
+        stage?: string;
+        channel?: string;
+        serviceInterest?: string;
+        priority?: string;
+        assignedTo?: string;
+      };
+      content: string;
+      senderId?: string;
+    },
+    actor: SmsActor
+  ) {
+    if (!['admin', 'manager'].includes(actor.role)) {
+      throw new AppError('Only admins and marketing managers can send bulk SMS.', 403);
+    }
+
+    const audience = await resolveBulkLeadAudience(input);
+    if (audience.recipients.length === 0) {
+      throw new AppError(
+        'No eligible leads with valid Ghana phone numbers matched your selection.',
+        400
+      );
+    }
+
+    const messageContent = input.content.trim();
+    const metrics = calculateSmsMetrics(messageContent);
+    const senderId = await resolveSenderId(input.senderId);
+    const { mode } = resolveGatewayMode();
+    const actorObjectId = new mongoose.Types.ObjectId(actor.userId);
+    const now = new Date();
+
+    const createdMessages: ISmsMessage[] = [];
+    let sentCount = 0;
+    let simulatedCount = 0;
+    let failedCount = 0;
+    let totalSegments = 0;
+    const batchIds: string[] = [];
+
+    for (let i = 0; i < audience.recipients.length; i += HUBTEL_BATCH_CHUNK_SIZE) {
+      const chunk = audience.recipients.slice(i, i + HUBTEL_BATCH_CHUNK_SIZE);
+      const chunkResult = await dispatchHubtelBatchChunk({
+        from: senderId,
+        recipients: chunk,
+        content: messageContent,
+        mode,
+      });
+
+      const chunkBatchId = chunkResult.batchId || `batch-${crypto.randomUUID()}`;
+      batchIds.push(chunkBatchId);
+
+      const messageIdByRecipient = new Map<string, string | null>();
+      for (const item of chunkResult.items) {
+        if (item.recipient) {
+          messageIdByRecipient.set(item.recipient, item.messageId);
+        }
+      }
+
+      const chunkStatus = chunkResult.ok
+        ? mode === 'sandbox'
+          ? 'simulated'
+          : 'sent'
+        : 'failed';
+
+      const activityByLeadId = new Map<string, mongoose.Types.ObjectId>();
+
+      if (chunkResult.ok) {
+        const activitiesToInsert = chunk.map((r) => ({
+          lead: r.lead._id,
+          type: 'sms' as const,
+          subject:
+            mode === 'sandbox'
+              ? `Bulk SMS sent to ${r.displayPhone} (Sandbox)`
+              : `Bulk SMS sent to ${r.displayPhone}`,
+          description: messageContent,
+          outcome:
+            mode === 'sandbox'
+              ? `Simulated bulk SMS via Hubtel Sandbox (Sender: ${senderId}, ${metrics.segments} seg)`
+              : `Submitted in Hubtel batch ${chunkBatchId} (Sender: ${senderId}, ${metrics.segments} seg)`,
+          performedAt: now,
+          performedBy: actorObjectId,
+        }));
+
+        const insertedActivities = await Activity.insertMany(activitiesToInsert);
+        for (const act of insertedActivities) {
+          activityByLeadId.set(String(act.lead), act._id);
+        }
+
+        await Lead.updateMany(
+          { _id: { $in: chunk.map((r) => r.lead._id) } },
+          { $set: { lastContactAt: now } }
+        );
+      }
+
+      const smsDocs = chunk.map((r) => {
+        totalSegments += metrics.segments;
+        if (chunkStatus === 'sent') sentCount += 1;
+        else if (chunkStatus === 'simulated') simulatedCount += 1;
+        else failedCount += 1;
+
+        return {
+          lead: r.lead._id,
+          recipientName: r.lead.contactName,
+          recipientPhone: r.displayPhone,
+          msisdn: r.msisdn,
+          senderId,
+          content: messageContent,
+          segments: metrics.segments,
+          encoding: metrics.encoding,
+          sendType: 'bulk' as const,
+          batchId: chunkBatchId,
+          provider: 'hubtel' as const,
+          mode,
+          status: chunkStatus,
+          providerMessageId: messageIdByRecipient.get(r.msisdn) || null,
+          providerStatus: chunkResult.status,
+          providerStatusDescription: chunkResult.statusDescription,
+          providerRate: null,
+          networkId: mode === 'sandbox' ? 'SIMULATED' : null,
+          sentBy: actorObjectId,
+          activityId: activityByLeadId.get(String(r.lead._id)) || null,
+        };
+      });
+
+      const insertedSms = await SmsMessage.insertMany(smsDocs);
+      createdMessages.push(...(insertedSms as unknown as ISmsMessage[]));
+    }
+
+    return {
+      batchIds,
+      mode,
+      senderId,
+      recipientCount: audience.recipients.length,
+      sentCount,
+      simulatedCount,
+      failedCount,
+      skippedInvalidCount: audience.skippedInvalidCount,
+      skippedDuplicateCount: audience.skippedDuplicateCount,
+      totalSegments,
+      sampleMessageIds: createdMessages.slice(0, 5).map((m) => m._id),
+    };
+  }
+
+  static async listMessages(
+    query: {
+      leadId?: string;
+      status?: string;
+      mode?: string;
+      sendType?: string;
+      search?: string;
+      page?: string | number;
+      limit?: string | number;
+    },
+    actor: SmsActor
+  ) {
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(query.limit) || 25));
+    const skip = (page - 1) * limit;
+
+    const filter: Record<string, any> = {};
+    const andClauses: Record<string, any>[] = [];
+
+    if (actor.role === 'officer') {
+      const assignedLeadIds = await Lead.find({
+        assignedTo: actor.userId,
+        isDeleted: false,
+      }).distinct('_id');
+
+      andClauses.push({
+        $or: [
+          { sentBy: new mongoose.Types.ObjectId(actor.userId) },
+          { lead: { $in: assignedLeadIds } },
+        ],
+      });
+    }
+
+    if (query.leadId) {
+      if (!mongoose.Types.ObjectId.isValid(query.leadId)) {
+        throw new AppError('Invalid lead identifier.', 400);
+      }
+      filter.lead = new mongoose.Types.ObjectId(query.leadId);
+    }
+
+    if (query.status && ['sent', 'simulated', 'failed'].includes(query.status)) {
+      filter.status = query.status;
+    }
+    if (query.mode && ['live', 'sandbox'].includes(query.mode)) {
+      filter.mode = query.mode;
+    }
+    if (query.sendType && ['single', 'bulk'].includes(query.sendType)) {
+      filter.sendType = query.sendType;
+    }
+
+    if (query.search && String(query.search).trim()) {
+      const regex = new RegExp(escapeRegex(String(query.search).trim()), 'i');
+      andClauses.push({
+        $or: [
+          { recipientName: regex },
+          { recipientPhone: regex },
+          { content: regex },
+          { senderId: regex },
+          { providerMessageId: regex },
+        ],
+      });
+    }
+
+    if (andClauses.length > 0) {
+      filter.$and = andClauses;
+    }
+
+    const [messages, total, summaryAgg] = await Promise.all([
+      SmsMessage.find(filter)
+        .populate('lead', 'leadNumber contactName company phone stage')
+        .populate('sentBy', 'name email role')
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit),
+      SmsMessage.countDocuments(filter),
+      SmsMessage.aggregate([
+        { $match: filter },
+        {
+          $group: {
+            _id: null,
+            totalMessages: { $sum: 1 },
+            sentCount: { $sum: { $cond: [{ $eq: ['$status', 'sent'] }, 1, 0] } },
+            simulatedCount: { $sum: { $cond: [{ $eq: ['$status', 'simulated'] }, 1, 0] } },
+            failedCount: { $sum: { $cond: [{ $eq: ['$status', 'failed'] }, 1, 0] } },
+            totalSegments: { $sum: '$segments' },
+            totalCost: { $sum: { $ifNull: ['$providerRate', 0] } },
+          },
+        },
+      ]),
+    ]);
+
+    const summary = summaryAgg[0] || {
+      totalMessages: 0,
+      sentCount: 0,
+      simulatedCount: 0,
+      failedCount: 0,
+      totalSegments: 0,
+      totalCost: 0,
+    };
+
+    return {
+      messages,
+      summary: {
+        totalMessages: summary.totalMessages,
+        sentCount: summary.sentCount,
+        simulatedCount: summary.simulatedCount,
+        failedCount: summary.failedCount,
+        totalSegments: summary.totalSegments,
+        totalCost: Number((summary.totalCost || 0).toFixed(4)),
+      },
+      meta: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit) || 1,
+      },
+    };
+  }
+
+  static async ensureDefaultTemplatesSeeded(): Promise<void> {
+    const existingSetting = await Setting.findOne({ key: 'global' })
+      .select('smsTemplatesSeeded')
+      .lean();
+
+    if (existingSetting?.smsTemplatesSeeded) return;
+
+    const claimed = await Setting.findOneAndUpdate(
+      { key: 'global', smsTemplatesSeeded: { $ne: true } },
+      { $set: { smsTemplatesSeeded: true } },
+      { new: false }
+    );
+
+    if (!claimed && existingSetting) {
+      return;
+    }
+
+    if (!existingSetting) {
+      await Setting.findOneAndUpdate(
+        { key: 'global' },
+        { $set: { smsTemplatesSeeded: true } },
+        { upsert: true }
+      );
+    }
+
+    const count = await SmsTemplate.countDocuments();
+    if (count === 0) {
+      await SmsTemplate.insertMany(DEFAULT_SMS_TEMPLATES);
+    }
+  }
+
+  static async listTemplates(): Promise<ISmsTemplate[]> {
+    await SmsService.ensureDefaultTemplatesSeeded();
+    return SmsTemplate.find()
+      .populate('createdBy', 'name email role')
+      .populate('updatedBy', 'name email role')
+      .sort({ createdAt: 1 });
+  }
+
+  static async createTemplate(
+    input: { name: string; category?: SmsTemplateCategory; body: string },
+    actor: SmsActor
+  ): Promise<ISmsTemplate> {
+    if (!['admin', 'manager', 'officer'].includes(actor.role)) {
+      throw new AppError('Your role does not have permission to create SMS templates.', 403);
+    }
+
+    await SmsService.ensureDefaultTemplatesSeeded();
+
+    const name = input.name.trim();
+    const duplicate = await SmsTemplate.findOne({
+      name: new RegExp(`^${escapeRegex(name)}$`, 'i'),
+    });
+    if (duplicate) {
+      throw new AppError('An SMS template with this name already exists.', 409);
+    }
+
+    const actorId = new mongoose.Types.ObjectId(actor.userId);
+    const created = await SmsTemplate.create({
+      name,
+      category: input.category || 'General',
+      body: input.body.trim(),
+      isDefault: false,
+      createdBy: actorId,
+      updatedBy: actorId,
+    });
+
+    const populated = await SmsTemplate.findById(created._id)
+      .populate('createdBy', 'name email role')
+      .populate('updatedBy', 'name email role');
+    return populated!;
+  }
+
+  static async updateTemplate(
+    id: string,
+    input: { name?: string; category?: SmsTemplateCategory; body?: string },
+    actor: SmsActor
+  ): Promise<ISmsTemplate> {
+    if (!['admin', 'manager', 'officer'].includes(actor.role)) {
+      throw new AppError('Your role does not have permission to update SMS templates.', 403);
+    }
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      throw new AppError('Invalid SMS template identifier.', 400);
+    }
+
+    const template = await SmsTemplate.findById(id);
+    if (!template) {
+      throw new AppError('SMS template not found.', 404);
+    }
+
+    if (
+      actor.role === 'officer' &&
+      (!template.createdBy || String(template.createdBy) !== actor.userId)
+    ) {
+      throw new AppError('Officers can only edit SMS templates they created.', 403);
+    }
+
+    if (input.name !== undefined) {
+      const nextName = input.name.trim();
+      const duplicate = await SmsTemplate.findOne({
+        _id: { $ne: template._id },
+        name: new RegExp(`^${escapeRegex(nextName)}$`, 'i'),
+      });
+      if (duplicate) {
+        throw new AppError('Another SMS template with this name already exists.', 409);
+      }
+      template.name = nextName;
+    }
+
+    if (input.category !== undefined) {
+      template.category = input.category;
+    }
+    if (input.body !== undefined) {
+      template.body = input.body.trim();
+    }
+    template.updatedBy = new mongoose.Types.ObjectId(actor.userId);
+
+    await template.save();
+
+    const populated = await SmsTemplate.findById(template._id)
+      .populate('createdBy', 'name email role')
+      .populate('updatedBy', 'name email role');
+    return populated!;
+  }
+
+  static async deleteTemplate(id: string, actor: SmsActor): Promise<{ id: string; name: string }> {
+    if (!['admin', 'manager', 'officer'].includes(actor.role)) {
+      throw new AppError('Your role does not have permission to delete SMS templates.', 403);
+    }
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      throw new AppError('Invalid SMS template identifier.', 400);
+    }
+
+    const template = await SmsTemplate.findById(id);
+    if (!template) {
+      throw new AppError('SMS template not found.', 404);
+    }
+
+    if (
+      actor.role === 'officer' &&
+      (!template.createdBy || String(template.createdBy) !== actor.userId)
+    ) {
+      throw new AppError('Officers can only delete SMS templates they created.', 403);
+    }
+
+    const name = template.name;
+    await template.deleteOne();
+    return { id, name };
+  }
+}

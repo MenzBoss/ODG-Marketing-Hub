@@ -64,12 +64,12 @@ describe('Full-Stack Audit Regression Tests', () => {
       .set('Authorization', `Bearer ${adminToken}`)
       .send({
         estimatedValue: 4200,
-        stage: 'Qualified',
+        stage: 'Proposal / Negotiation',
         tags: ['GPS', 'Priority'],
       });
 
     expect(patchRes.status).toBe(200);
-    expect(patchRes.body.data.stage).toBe('Qualified');
+    expect(patchRes.body.data.stage).toBe('Proposal / Negotiation');
     expect(patchRes.body.data.estimatedValue).toBe(4200);
     expect(patchRes.body.data.tags).toEqual(['GPS', 'Priority']);
   });

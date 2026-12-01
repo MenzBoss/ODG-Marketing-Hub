@@ -44,20 +44,10 @@ export const STAGE_COLORS: Record<string, { bg: string; text: string; dot: strin
     text: 'text-brand-700 dark:text-brand-300',
     dot: '#FF7518',
   },
-  Qualified: {
+  'Proposal / Negotiation': {
     bg: 'bg-violet-50 dark:bg-violet-950/60 border-violet-200 dark:border-violet-800',
     text: 'text-violet-700 dark:text-violet-300',
     dot: '#8b5cf6',
-  },
-  'Demo/Quotation Sent': {
-    bg: 'bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800',
-    text: 'text-amber-700 dark:text-amber-300',
-    dot: '#f59e0b',
-  },
-  Negotiation: {
-    bg: 'bg-pink-50 dark:bg-pink-950/60 border-pink-200 dark:border-pink-800',
-    text: 'text-pink-700 dark:text-pink-300',
-    dot: '#ec4899',
   },
   'Won (Converted)': {
     bg: 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800',

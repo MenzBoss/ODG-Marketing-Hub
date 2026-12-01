@@ -121,7 +121,7 @@ export class ExportService {
       }));
     } else if (report.reportType === 'pipeline-funnel') {
       title = 'Leads by Pipeline Stage';
-      bars = rows.slice(0, 7).map((r, i) => ({
+      bars = rows.slice(0, 6).map((r, i) => ({
         label: this.pdfSafeText(r.stage),
         value: Number(r.leadsCount || 0),
         valueLabel: `${Number(r.leadsCount || 0)} (${Number(r.sharePct || 0)}%)`,

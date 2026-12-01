@@ -24,6 +24,11 @@ const envSchema = z.object({
   DEFAULT_CURRENCY_CODE: z.string().default('GHS'),
   DEFAULT_CURRENCY_SYMBOL: z.string().default('₵'),
   DEFAULT_TIMEZONE: z.string().default('UTC'),
+  HUBTEL_CLIENT_ID: z.string().trim().default(''),
+  HUBTEL_CLIENT_SECRET: z.string().trim().default(''),
+  HUBTEL_SENDER_ID: z.string().trim().max(11).default('ODGHub'),
+  HUBTEL_SMS_MODE: z.enum(['auto', 'live', 'sandbox']).default('auto'),
+  HUBTEL_SMS_BASE_URL: z.string().trim().default('https://sms.hubtel.com/v1/messages'),
 });
 
 export const env = envSchema.parse(process.env);

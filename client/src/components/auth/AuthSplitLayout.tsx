@@ -64,7 +64,7 @@ export const AuthSplitLayout: React.FC<AuthSplitLayoutProps> = ({ children }) =>
               <p className="text-xs text-slate-400 mt-0.5">Lead channels</p>
             </div>
             <div>
-              <p className="text-xl font-bold text-brand-400 tabular-nums">7</p>
+              <p className="text-xl font-bold text-brand-400 tabular-nums">5</p>
               <p className="text-xs text-slate-400 mt-0.5">Pipeline stages</p>
             </div>
             <div>

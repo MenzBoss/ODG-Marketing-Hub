@@ -2,6 +2,7 @@ import mongoose, { Document, Schema } from 'mongoose';
 
 export type ActivityType =
   | 'call'
+  | 'sms'
   | 'whatsapp'
   | 'email'
   | 'meeting'
@@ -35,6 +36,7 @@ const activitySchema = new Schema<IActivity>(
       type: String,
       enum: [
         'call',
+        'sms',
         'whatsapp',
         'email',
         'meeting',

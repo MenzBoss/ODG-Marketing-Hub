@@ -35,6 +35,7 @@ export const changeLeadStageSchema = z.object({
 export const createActivitySchema = z.object({
   type: z.enum([
     'call',
+    'sms',
     'whatsapp',
     'email',
     'meeting',
@@ -52,7 +53,7 @@ export const createActivitySchema = z.object({
       dueDate: z.string().min(1),
       type: z
         .preprocess(
-          (val) => (val === 'note' || val === 'quotation_sent' ? 'call' : val),
+          (val) => (val === 'note' || val === 'quotation_sent' || val === 'sms' ? 'call' : val),
           z.enum(['call', 'whatsapp', 'email', 'meeting', 'demo', 'site_visit', 'other'])
         )
         .default('call'),

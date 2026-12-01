@@ -12,6 +12,7 @@ import kpiRoutes from './kpi.routes';
 import targetRoutes from './target.routes';
 import reportRoutes from './report.routes';
 import plannerRoutes from './planner.routes';
+import smsRoutes from './sms.routes';
 
 const router = Router();
 
@@ -43,6 +44,7 @@ router.use('/kpis', kpiRoutes);
 router.use('/targets', targetRoutes);
 router.use('/reports', reportRoutes);
 router.use('/planner', plannerRoutes);
+router.use('/sms', smsRoutes);
 router.use('/', systemRoutes);
 
 export default router;

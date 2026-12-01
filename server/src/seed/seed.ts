@@ -391,12 +391,8 @@ export async function seedFullDemoData(resetExisting = false): Promise<{
         let stage = 'New Enquiry';
         if (ratio < bucket.winRate) {
           stage = 'Won (Converted)';
-        } else if (ratio < bucket.winRate + 0.12) {
-          stage = 'Negotiation';
-        } else if (ratio < bucket.winRate + 0.24) {
-          stage = 'Demo/Quotation Sent';
         } else if (ratio < bucket.qualRate) {
-          stage = 'Qualified';
+          stage = 'Proposal / Negotiation';
         } else if (ratio < bucket.qualRate + 0.14) {
           stage = 'Contacted';
         } else if (ratio < 0.90) {
@@ -405,12 +401,7 @@ export async function seedFullDemoData(resetExisting = false): Promise<{
           stage = 'New Enquiry';
         }
 
-        const isQualified = [
-          'Qualified',
-          'Demo/Quotation Sent',
-          'Negotiation',
-          'Won (Converted)',
-        ].includes(stage);
+        const isQualified = ['Proposal / Negotiation', 'Won (Converted)'].includes(stage);
         const isWon = stage === 'Won (Converted)';
         const isLost = stage === 'Lost';
 
@@ -444,7 +435,7 @@ export async function seedFullDemoData(resetExisting = false): Promise<{
         if (isQualified && qualifiedAt) {
           stageHistory.push({
             fromStage: 'New Enquiry',
-            toStage: 'Qualified',
+            toStage: 'Proposal / Negotiation',
             changedBy: officer._id,
             changedByName: officer.name,
             changedAt: qualifiedAt,
@@ -455,7 +446,7 @@ export async function seedFullDemoData(resetExisting = false): Promise<{
 
         if (isWon && wonAt) {
           stageHistory.push({
-            fromStage: 'Qualified',
+            fromStage: 'Proposal / Negotiation',
             toStage: 'Won (Converted)',
             changedBy: officer._id,
             changedByName: officer.name,

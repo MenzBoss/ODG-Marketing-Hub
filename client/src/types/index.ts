@@ -32,6 +32,7 @@ export interface SystemSettings {
   currencySymbol: string;
   timezone: string;
   staleLeadDays: number;
+  smsSenderId?: string;
   pipelineStages: PipelineStageConfig[];
   serviceTypes: string[];
   lossReasons: string[];
@@ -191,6 +192,7 @@ export interface Lead {
 
 export type ActivityType =
   | 'call'
+  | 'sms'
   | 'whatsapp'
   | 'email'
   | 'meeting'
@@ -416,6 +418,111 @@ export interface PlannerItem {
   completedAt?: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export type SmsStatus = 'sent' | 'simulated' | 'failed';
+export type SmsMode = 'live' | 'sandbox';
+export type SmsSendType = 'single' | 'bulk';
+export type SmsTemplateCategory =
+  | 'Follow-up'
+  | 'Quotation'
+  | 'Appointment'
+  | 'Onboarding'
+  | 'Promotion'
+  | 'General';
+
+export interface SmsTemplateItem {
+  _id: string;
+  name: string;
+  category: SmsTemplateCategory;
+  body: string;
+  isDefault: boolean;
+  createdBy?: {
+    _id: string;
+    name: string;
+    email: string;
+    role: UserRole;
+  } | null;
+  updatedBy?: {
+    _id: string;
+    name: string;
+    email: string;
+    role: UserRole;
+  } | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SmsGatewayStatus {
+  provider: 'hubtel';
+  configured: boolean;
+  mode: SmsMode;
+  configMode: 'auto' | 'live' | 'sandbox';
+  senderId: string;
+  baseUrl: string;
+  liveReady: boolean;
+}
+
+export interface SmsMessageItem {
+  _id: string;
+  lead?: {
+    _id: string;
+    leadNumber: string;
+    contactName: string;
+    company?: string;
+    phone: string;
+    stage: string;
+  } | null;
+  recipientName: string;
+  recipientPhone: string;
+  msisdn: string;
+  senderId: string;
+  content: string;
+  segments: number;
+  encoding: 'GSM-7' | 'Unicode';
+  sendType: SmsSendType;
+  batchId?: string | null;
+  provider: 'hubtel';
+  mode: SmsMode;
+  status: SmsStatus;
+  providerMessageId?: string | null;
+  providerStatus?: number | null;
+  providerStatusDescription?: string | null;
+  providerRate?: number | null;
+  networkId?: string | null;
+  sentBy?: {
+    _id: string;
+    name: string;
+    email: string;
+    role: UserRole;
+  };
+  activityId?: string | null;
+  createdAt: string;
+}
+
+export interface SmsSummary {
+  totalMessages: number;
+  sentCount: number;
+  simulatedCount: number;
+  failedCount: number;
+  totalSegments: number;
+  totalCost: number;
+}
+
+export interface BulkSmsPreview {
+  matchedLeadCount: number;
+  recipientCount: number;
+  skippedInvalidCount: number;
+  skippedDuplicateCount: number;
+  totalSegments: number;
+  recipientsPreview: Array<{
+    leadId: string;
+    leadNumber: string;
+    contactName: string;
+    company: string;
+    phone: string;
+    stage: string;
+  }>;
 }
 
 export interface ApiResponse<T> {

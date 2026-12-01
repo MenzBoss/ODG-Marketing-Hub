@@ -40,9 +40,7 @@ const CHART_PALETTE = [
 const STAGE_COLOR_MAP: Record<string, string> = {
   'New Enquiry': '#3b82f6',
   Contacted: '#FF7518',
-  Qualified: '#8b5cf6',
-  'Demo/Quotation Sent': '#f59e0b',
-  Negotiation: '#ec4899',
+  'Proposal / Negotiation': '#8b5cf6',
   'Won (Converted)': '#10b981',
   Lost: '#ef4444',
 };

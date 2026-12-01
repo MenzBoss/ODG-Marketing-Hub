@@ -12,9 +12,7 @@ import { escapeRegex } from '../utils/regex';
 import { parseDateInput } from '../utils/kpiFormulas';
 
 const QUALIFIED_STAGES = new Set([
-  'Qualified',
-  'Demo/Quotation Sent',
-  'Negotiation',
+  'Proposal / Negotiation',
   'Won (Converted)',
 ]);
 

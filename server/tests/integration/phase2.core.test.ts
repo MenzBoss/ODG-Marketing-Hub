@@ -105,17 +105,17 @@ describe('Phase 2: Channels, Campaigns, Spend, Leads, Stage History & Follow-ups
   });
 
   it('PATCH /api/v1/leads/:id/stage tracks stageHistory, sets qualifiedAt/wonAt, and enforces lossReason on Lost', async () => {
-    // Move to Qualified
+    // Move to Proposal / Negotiation (qualified stage)
     const qualRes = await request(app)
       .patch(`/api/v1/leads/${testLeadId}/stage`)
       .set('Authorization', `Bearer ${officerToken}`)
       .send({
-        toStage: 'Qualified',
+        toStage: 'Proposal / Negotiation',
         note: 'Confirmed 15 trucks requiring GPS tracking',
       });
 
     expect(qualRes.status).toBe(200);
-    expect(qualRes.body.data.stage).toBe('Qualified');
+    expect(qualRes.body.data.stage).toBe('Proposal / Negotiation');
     expect(qualRes.body.data.qualifiedAt).toBeTruthy();
     expect(qualRes.body.data.stageHistory).toHaveLength(2);
 

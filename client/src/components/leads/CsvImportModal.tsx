@@ -18,7 +18,7 @@ interface CsvImportModalProps {
 }
 
 const SAMPLE_CSV = `Contact Name,Company,Phone,Email,Location,Service Interest,Channel,Estimated Value,Priority,Stage,Notes
-Kwesi Mensah,Mensah Freight Ltd,0248112233,kwesi@mensahfreight.com,Tema,Fleet Management,Google/SEO,4200,High,Qualified,Needs GPS + fuel sensors for 18 trucks
+Kwesi Mensah,Mensah Freight Ltd,0248112233,kwesi@mensahfreight.com,Tema,Fleet Management,Google/SEO,4200,High,Proposal / Negotiation,Needs GPS + fuel sensors for 18 trucks
 Efua Nyarko,Nyarko Pharmacy,0507123344,efua@nyarkopharm.com,Accra,IT Support,LinkedIn,2800,Medium,New Enquiry,Managed IT support for 4 retail branches
 yaw.mensah,Coastal Haulage,0206119988,yaw@coastalhaulage.com,Takoradi,Vehicle Tracking,Facebook,1500,High,Contacted,Interested in 6 van trackers`;
 

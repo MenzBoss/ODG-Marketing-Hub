@@ -26,6 +26,8 @@ export interface ISetting extends Document {
   currencySymbol: string;
   timezone: string;
   staleLeadDays: number;
+  smsSenderId: string;
+  smsTemplatesSeeded?: boolean;
   pipelineStages: IPipelineStage[];
   serviceTypes: string[];
   lossReasons: string[];
@@ -38,11 +40,9 @@ export interface ISetting extends Document {
 export const DEFAULT_PIPELINE_STAGES: IPipelineStage[] = [
   { name: 'New Enquiry', order: 1, color: '#3b82f6', isQualifiedStage: false, isWonStage: false, isLostStage: false },
   { name: 'Contacted', order: 2, color: '#FF7518', isQualifiedStage: false, isWonStage: false, isLostStage: false },
-  { name: 'Qualified', order: 3, color: '#8b5cf6', isQualifiedStage: true, isWonStage: false, isLostStage: false },
-  { name: 'Demo/Quotation Sent', order: 4, color: '#f59e0b', isQualifiedStage: true, isWonStage: false, isLostStage: false },
-  { name: 'Negotiation', order: 5, color: '#ec4899', isQualifiedStage: true, isWonStage: false, isLostStage: false },
-  { name: 'Won (Converted)', order: 6, color: '#10b981', isQualifiedStage: true, isWonStage: true, isLostStage: false },
-  { name: 'Lost', order: 7, color: '#ef4444', isQualifiedStage: false, isWonStage: false, isLostStage: true },
+  { name: 'Proposal / Negotiation', order: 3, color: '#8b5cf6', isQualifiedStage: true, isWonStage: false, isLostStage: false },
+  { name: 'Won (Converted)', order: 4, color: '#10b981', isQualifiedStage: true, isWonStage: true, isLostStage: false },
+  { name: 'Lost', order: 5, color: '#ef4444', isQualifiedStage: false, isWonStage: false, isLostStage: true },
 ];
 
 export const DEFAULT_SERVICE_TYPES = [
@@ -92,6 +92,16 @@ const settingSchema = new Schema<ISetting>(
     staleLeadDays: {
       type: Number,
       default: 7,
+    },
+    smsSenderId: {
+      type: String,
+      default: 'ODGHub',
+      trim: true,
+      maxlength: 11,
+    },
+    smsTemplatesSeeded: {
+      type: Boolean,
+      default: false,
     },
     pipelineStages: {
       type: [

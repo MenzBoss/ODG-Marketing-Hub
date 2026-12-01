@@ -39,7 +39,7 @@ describe('Phase 3: KPI Aggregation Engine, Dashboards & Targets API', () => {
     expect(res.body.data.summary.totalLeadsAllTime).toBeGreaterThanOrEqual(8);
     expect(res.body.data.summary.revenueWon).toBeGreaterThan(0);
     expect(res.body.data.channelPerformance.length).toBeGreaterThanOrEqual(17);
-    expect(res.body.data.pipelineFunnel).toHaveLength(7);
+    expect(res.body.data.pipelineFunnel).toHaveLength(5);
     expect(Array.isArray(res.body.data.trendSeries)).toBe(true);
   });
 

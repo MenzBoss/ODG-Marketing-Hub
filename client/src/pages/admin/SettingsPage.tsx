@@ -7,11 +7,14 @@ import {
   Layers,
   Briefcase,
   AlertOctagon,
+  MessageSquareText,
+  ShieldCheck,
+  AlertTriangle,
 } from 'lucide-react';
 import { apiClient, getErrorMessage } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
-import { PipelineStageConfig } from '../../types';
+import { PipelineStageConfig, SmsGatewayStatus } from '../../types';
 
 const CURRENCIES = [
   { code: 'GHS', symbol: '₵', label: 'Ghanaian Cedi (₵)' },
@@ -35,6 +38,8 @@ export const SettingsPage: React.FC = () => {
   const [currencySymbol, setCurrencySymbol] = useState('₵');
   const [timezone, setTimezone] = useState('UTC');
   const [staleLeadDays, setStaleLeadDays] = useState(7);
+  const [smsSenderId, setSmsSenderId] = useState('ODGHub');
+  const [smsStatus, setSmsStatus] = useState<SmsGatewayStatus | null>(null);
 
   const [serviceTypes, setServiceTypes] = useState<string[]>([]);
   const [newService, setNewService] = useState('');
@@ -53,11 +58,21 @@ export const SettingsPage: React.FC = () => {
       setCurrencySymbol(settings.currencySymbol || '₵');
       setTimezone(settings.timezone || 'UTC');
       setStaleLeadDays(settings.staleLeadDays || 7);
+      setSmsSenderId(settings.smsSenderId || 'ODGHub');
       setServiceTypes(settings.serviceTypes || []);
       setLossReasons(settings.lossReasons || []);
       setPipelineStages(settings.pipelineStages || []);
     }
   }, [settings]);
+
+  useEffect(() => {
+    apiClient
+      .get('/sms/status')
+      .then((res) => setSmsStatus(res.data.data))
+      .catch(() => {
+        // ignore non-critical status check
+      });
+  }, []);
 
   const handleCurrencyChange = (code: string) => {
     const found = CURRENCIES.find((c) => c.code === code);
@@ -112,11 +127,16 @@ export const SettingsPage: React.FC = () => {
         currencySymbol,
         timezone,
         staleLeadDays: Number(staleLeadDays) || 7,
+        smsSenderId: smsSenderId.trim() || 'ODGHub',
         serviceTypes,
         lossReasons,
         pipelineStages,
       });
       await refreshSettings();
+      apiClient
+        .get('/sms/status')
+        .then((res) => setSmsStatus(res.data.data))
+        .catch(() => {});
       showToast('Settings saved', 'success', 'Workspace preferences updated.');
     } catch (err) {
       showToast('Failed to save settings', 'error', getErrorMessage(err));
@@ -341,6 +361,74 @@ export const SettingsPage: React.FC = () => {
         </div>
       </div>
 
+      {/* Hubtel SMS Gateway */}
+      <div className="surface-card p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <MessageSquareText className="w-5 h-5 text-brand-500" />
+            <div>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                Hubtel SMS gateway
+              </h2>
+              <p className="text-xs text-slate-500">
+                Configure the approved Sender ID used for customer 1-to-1 and bulk SMS.
+              </p>
+            </div>
+          </div>
+
+          {smsStatus && (
+            <span
+              className={`inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1 rounded-full self-start sm:self-auto ${
+                smsStatus.mode === 'live'
+                  ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/80 dark:text-emerald-300'
+                  : 'bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300'
+              }`}
+            >
+              {smsStatus.mode === 'live' ? (
+                <>
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  Hubtel Live Connected
+                </>
+              ) : (
+                <>
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  Sandbox Simulation Mode
+                </>
+              )}
+            </span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+          <div>
+            <label className="field-label">Approved Hubtel Sender ID (max 11 chars)</label>
+            <input
+              type="text"
+              maxLength={11}
+              minLength={2}
+              value={smsSenderId}
+              onChange={(e) => setSmsSenderId(e.target.value)}
+              placeholder="e.g. ODGHub"
+              className="input-field font-mono"
+            />
+            <p className="text-xs text-slate-400 mt-1">
+              Must match a pre-approved Sender ID on your Hubtel account (2–11 alphanumeric characters).
+            </p>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-slate-50/90 dark:bg-slate-950/70 border border-slate-200/70 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300 space-y-1">
+            <p className="font-semibold text-slate-900 dark:text-white">
+              {smsStatus?.configured ? 'Hubtel API credentials detected' : 'Go live with Hubtel'}
+            </p>
+            <p className="leading-relaxed">
+              {smsStatus?.configured
+                ? 'HUBTEL_CLIENT_ID and HUBTEL_CLIENT_SECRET are loaded securely on the server. Outbound messages are submitted directly to Hubtel SMS API v1.'
+                : 'Set HUBTEL_CLIENT_ID and HUBTEL_CLIENT_SECRET in server/.env and restart the server to switch from Sandbox Simulation to live Hubtel SMS delivery.'}
+            </p>
+          </div>
+        </div>
+      </div>
+
       {/* Pipeline Stages */}
       <div className="surface-card p-6 space-y-4">
         <div className="flex items-center gap-2.5">
@@ -355,7 +443,7 @@ export const SettingsPage: React.FC = () => {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3">
           {pipelineStages.map((st, idx) => (
             <div
               key={st.name}

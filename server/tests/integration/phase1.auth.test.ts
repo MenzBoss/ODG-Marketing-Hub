@@ -111,7 +111,7 @@ describe('Phase 1: Auth, RBAC, Users & Settings API', () => {
       .set('Authorization', `Bearer ${adminToken}`);
 
     expect(res.status).toBe(200);
-    expect(res.body.data.pipelineStages).toHaveLength(7);
+    expect(res.body.data.pipelineStages).toHaveLength(5);
     expect(res.body.data.serviceTypes).toContain('Vehicle Tracking');
   });
 });

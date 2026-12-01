@@ -24,6 +24,7 @@ import { FollowUpsPage } from './pages/activities/FollowUpsPage';
 import { PlannerPage } from './pages/planner/PlannerPage';
 import { TargetsPage } from './pages/targets/TargetsPage';
 import { ReportsHubPage } from './pages/reports/ReportsHubPage';
+import { SmsPage } from './pages/sms/SmsPage';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -64,6 +65,7 @@ export const App: React.FC = () => {
                   <Route path="/campaigns" element={<CampaignsPage />} />
                   <Route path="/leads" element={<LeadsPage />} />
                   <Route path="/leads/:id" element={<LeadDetailPage />} />
+                  <Route path="/sms" element={<SmsPage />} />
                   <Route path="/follow-ups" element={<FollowUpsPage />} />
                   <Route path="/planner" element={<PlannerPage />} />
                   <Route path="/targets" element={<TargetsPage />} />
