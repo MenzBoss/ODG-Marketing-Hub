@@ -1,10 +1,7 @@
-import mongoose from 'mongoose';
-import { Notification, NotificationType } from '../models/Notification';
-import { FollowUp } from '../models/FollowUp';
-import { PlannerItem } from '../models/PlannerItem';
-import { Lead } from '../models/Lead';
-import { User, UserRole } from '../models/User';
-import { Setting } from '../models/Setting';
+import { Prisma } from '@prisma/client';
+import { prisma } from '../config/db';
+import { NotificationType, UserRole } from '../constants/defaults';
+import { isValidId, serializeNotification } from '../utils/prisma';
 import { AppError } from '../utils/AppError';
 
 function getTodayKey(date = new Date()): string {
@@ -15,12 +12,8 @@ function getTodayKey(date = new Date()): string {
 }
 
 export class NotificationService {
-  /**
-   * Inserts a deduplicated notification using (recipient, sourceKey) so
-   * repeated live syncs never create duplicate alerts.
-   */
   private static async upsertBySourceKey(payload: {
-    recipient: string | mongoose.Types.ObjectId;
+    recipient: string;
     type: NotificationType;
     title: string;
     message: string;
@@ -28,37 +21,32 @@ export class NotificationService {
     sourceKey: string;
   }) {
     try {
-      await Notification.updateOne(
-        {
-          recipient: payload.recipient,
-          sourceKey: payload.sourceKey,
-        },
-        {
-          $setOnInsert: {
-            recipient: payload.recipient,
-            type: payload.type,
-            title: payload.title,
-            message: payload.message,
-            link: payload.link,
+      await prisma.notification.upsert({
+        where: {
+          recipientId_sourceKey: {
+            recipientId: payload.recipient,
             sourceKey: payload.sourceKey,
-            isRead: false,
           },
         },
-        { upsert: true }
-      );
+        create: {
+          recipientId: payload.recipient,
+          type: payload.type,
+          title: payload.title,
+          message: payload.message,
+          link: payload.link || null,
+          sourceKey: payload.sourceKey,
+          isRead: false,
+          isDismissed: false,
+        },
+        update: {},
+      });
     } catch {
-      // Ignore concurrent duplicate key races
+      // Ignore concurrent unique races
     }
   }
 
-  /**
-   * Automatically generates fresh, deduplicated notifications for:
-   * - Overdue follow-ups
-   * - Follow-ups due today
-   * - Today's scheduled Planner meetings & content posts
-   */
   static async syncLiveAlertsForUser(userId: string, role: UserRole): Promise<void> {
-    if (!mongoose.Types.ObjectId.isValid(userId)) return;
+    if (!isValidId(userId)) return;
 
     const now = new Date();
     const todayKey = getTodayKey(now);
@@ -66,49 +54,56 @@ export class NotificationService {
     const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
 
     const isLeader = role === 'admin' || role === 'manager';
-    const deletedLeadIds = await Lead.find({ isDeleted: true }).distinct('_id');
-    const activeLeadFilter = deletedLeadIds.length > 0 ? { lead: { $nin: deletedLeadIds } } : {};
 
-    const followUpScope: Record<string, any> = {
+    const followUpBaseWhere: Prisma.FollowUpWhereInput = {
       status: 'pending',
-      ...activeLeadFilter,
-      ...(isLeader ? {} : { assignedTo: new mongoose.Types.ObjectId(userId) }),
+      lead: { isDeleted: false },
+      ...(isLeader ? {} : { assignedToId: userId }),
     };
 
-    const plannerScope: Record<string, any> = {
-      status: { $in: ['planned', 'in_progress'] },
-      scheduledAt: { $gte: startOfToday, $lte: endOfToday },
-      ...(isLeader ? {} : { assignedTo: new mongoose.Types.ObjectId(userId) }),
+    const plannerWhere: Prisma.PlannerItemWhereInput = {
+      status: { in: ['planned', 'in_progress'] },
+      scheduledAt: { gte: startOfToday, lte: endOfToday },
+      ...(isLeader ? {} : { assignedToId: userId }),
     };
 
     const [overdueFollowUps, todayFollowUps, todayPlannerItems] = await Promise.all([
-      FollowUp.find({
-        ...followUpScope,
-        dueDate: { $lt: startOfToday },
-      })
-        .populate('lead', 'contactName leadNumber')
-        .sort({ dueDate: 1 })
-        .limit(8)
-        .lean(),
-      FollowUp.find({
-        ...followUpScope,
-        dueDate: { $gte: startOfToday, $lte: endOfToday },
-      })
-        .populate('lead', 'contactName leadNumber')
-        .sort({ dueDate: 1 })
-        .limit(8)
-        .lean(),
-      PlannerItem.find(plannerScope)
-        .populate('channel', 'name')
-        .sort({ scheduledAt: 1 })
-        .limit(10)
-        .lean(),
+      prisma.followUp.findMany({
+        where: {
+          ...followUpBaseWhere,
+          dueDate: { lt: startOfToday },
+        },
+        include: {
+          lead: { select: { id: true, contactName: true, leadNumber: true } },
+        },
+        orderBy: { dueDate: 'asc' },
+        take: 8,
+      }),
+      prisma.followUp.findMany({
+        where: {
+          ...followUpBaseWhere,
+          dueDate: { gte: startOfToday, lte: endOfToday },
+        },
+        include: {
+          lead: { select: { id: true, contactName: true, leadNumber: true } },
+        },
+        orderBy: { dueDate: 'asc' },
+        take: 8,
+      }),
+      prisma.plannerItem.findMany({
+        where: plannerWhere,
+        include: {
+          channel: { select: { name: true } },
+        },
+        orderBy: { scheduledAt: 'asc' },
+        take: 10,
+      }),
     ]);
 
     const ops: Promise<void>[] = [];
 
-    for (const f of overdueFollowUps as any[]) {
-      const leadLabel = f.lead?.contactName ? `${f.lead.contactName}` : 'a lead';
+    for (const f of overdueFollowUps) {
+      const leadLabel = f.lead?.contactName ? f.lead.contactName : 'a lead';
       const dueStr = new Date(f.dueDate).toLocaleDateString();
       ops.push(
         this.upsertBySourceKey({
@@ -116,27 +111,27 @@ export class NotificationService {
           type: 'followup_overdue',
           title: `Overdue follow-up: ${leadLabel}`,
           message: `${f.title} (was due ${dueStr})`,
-          link: f.lead?._id ? `/leads/${f.lead._id}` : '/follow-ups?bucket=overdue',
-          sourceKey: `followup:overdue:${f._id}:${todayKey}`,
+          link: f.lead?.id ? `/leads/${f.lead.id}` : '/follow-ups?bucket=overdue',
+          sourceKey: `followup:overdue:${f.id}:${todayKey}`,
         })
       );
     }
 
-    for (const f of todayFollowUps as any[]) {
-      const leadLabel = f.lead?.contactName ? `${f.lead.contactName}` : 'a lead';
+    for (const f of todayFollowUps) {
+      const leadLabel = f.lead?.contactName ? f.lead.contactName : 'a lead';
       ops.push(
         this.upsertBySourceKey({
           recipient: userId,
           type: 'followup_due',
           title: `Due today: ${leadLabel}`,
           message: f.title,
-          link: f.lead?._id ? `/leads/${f.lead._id}` : '/follow-ups?bucket=today',
-          sourceKey: `followup:today:${f._id}:${todayKey}`,
+          link: f.lead?.id ? `/leads/${f.lead.id}` : '/follow-ups?bucket=today',
+          sourceKey: `followup:today:${f.id}:${todayKey}`,
         })
       );
     }
 
-    for (const p of todayPlannerItems as any[]) {
+    for (const p of todayPlannerItems) {
       const timeStr = new Date(p.scheduledAt).toLocaleTimeString(undefined, {
         hour: 'numeric',
         minute: '2-digit',
@@ -149,7 +144,7 @@ export class NotificationService {
             title: `Meeting today at ${timeStr}`,
             message: `${p.title}${p.location ? ` · ${p.location}` : ''}`,
             link: '/planner',
-            sourceKey: `planner:meeting:${p._id}:${todayKey}`,
+            sourceKey: `planner:meeting:${p.id}:${todayKey}`,
           })
         );
       } else {
@@ -160,7 +155,7 @@ export class NotificationService {
             title: `Content scheduled for ${timeStr}`,
             message: `${p.title}${p.channel?.name ? ` (${p.channel.name})` : ''}`,
             link: '/planner',
-            sourceKey: `planner:content:${p._id}:${todayKey}`,
+            sourceKey: `planner:content:${p.id}:${todayKey}`,
           })
         );
       }
@@ -169,42 +164,43 @@ export class NotificationService {
     await Promise.all(ops);
   }
 
-  /**
-   * Notifies admins & managers when a deal is marked Won (Converted).
-   */
   static async notifyDealWon(
-    lead: { _id: any; contactName: string; leadNumber: string; actualValue?: number; estimatedValue?: number },
+    lead: { id?: string; _id?: any; contactName: string; leadNumber: string; actualValue?: number; estimatedValue?: number },
     actor: { userId: string; name: string }
   ): Promise<void> {
     try {
+      const leadId = String(lead.id || lead._id);
       const [leaders, settings] = await Promise.all([
-        User.find({ role: { $in: ['admin', 'manager'] }, isActive: true }).select('_id').lean(),
-        Setting.findOne({ key: 'global' }).select('currencySymbol').lean(),
+        prisma.user.findMany({
+          where: { role: { in: ['admin', 'manager'] }, isActive: true },
+          select: { id: true },
+        }),
+        prisma.setting.findUnique({
+          where: { key: 'global' },
+          select: { currencySymbol: true },
+        }),
       ]);
       const sym = settings?.currencySymbol || '₵';
       const dealValue = Number(lead.actualValue || lead.estimatedValue || 0).toLocaleString();
 
-      const recipients = leaders.filter((u) => String(u._id) !== String(actor.userId));
+      const recipients = leaders.filter((u) => u.id !== String(actor.userId));
       if (recipients.length === 0) return;
 
-      await Notification.insertMany(
-        recipients.map((u) => ({
-          recipient: u._id,
-          type: 'deal_won' as const,
+      await prisma.notification.createMany({
+        data: recipients.map((u) => ({
+          recipientId: u.id,
+          type: 'deal_won',
           title: `Deal won: ${lead.contactName}`,
           message: `${actor.name} closed ${lead.leadNumber} for ${sym}${dealValue}.`,
-          link: `/leads/${lead._id}`,
+          link: `/leads/${leadId}`,
           isRead: false,
-        }))
-      );
+        })),
+      });
     } catch {
       // Never block stage transition on notification error
     }
   }
 
-  /**
-   * Sends a welcome notification to a newly registered user and alerts active admins.
-   */
   static async notifyNewUserRegistered(newUser: {
     _id: any;
     name: string;
@@ -212,17 +208,14 @@ export class NotificationService {
     role: string;
   }): Promise<void> {
     try {
-      const admins = await User.find({ role: 'admin', isActive: true }).select('_id').lean();
-      const docs: Array<{
-        recipient: any;
-        type: NotificationType;
-        title: string;
-        message: string;
-        link: string;
-        isRead: boolean;
-      }> = [
+      const newUserId = String(newUser._id);
+      const admins = await prisma.user.findMany({
+        where: { role: 'admin', isActive: true },
+        select: { id: true },
+      });
+      const docs: Prisma.NotificationCreateManyInput[] = [
         {
-          recipient: newUser._id,
+          recipientId: newUserId,
           type: 'system',
           title: 'Welcome to ODG Marketing Hub',
           message:
@@ -233,9 +226,9 @@ export class NotificationService {
       ];
 
       for (const admin of admins) {
-        if (String(admin._id) === String(newUser._id)) continue;
+        if (admin.id === newUserId) continue;
         docs.push({
-          recipient: admin._id,
+          recipientId: admin.id,
           type: 'system',
           title: `Account awaiting approval: ${newUser.name}`,
           message: `${newUser.email} signed up and is waiting for your approval in Team.`,
@@ -244,7 +237,7 @@ export class NotificationService {
         });
       }
 
-      await Notification.insertMany(docs);
+      await prisma.notification.createMany({ data: docs });
     } catch {
       // Never block registration on notification error
     }
@@ -257,77 +250,90 @@ export class NotificationService {
   ) {
     await this.syncLiveAlertsForUser(userId, role);
 
-    const visibleFilter: Record<string, any> = {
-      recipient: userId,
-      isDismissed: { $ne: true },
+    const visibleWhere: Prisma.NotificationWhereInput = {
+      recipientId: userId,
+      isDismissed: false,
     };
-    const filter: Record<string, any> = { ...visibleFilter };
+    const filterWhere: Prisma.NotificationWhereInput = { ...visibleWhere };
     if (query.unreadOnly === 'true') {
-      filter.isRead = false;
+      filterWhere.isRead = false;
     }
     if (query.type) {
-      filter.type = query.type;
+      filterWhere.type = query.type;
     }
 
     const [notifications, unreadCount, totalCount] = await Promise.all([
-      Notification.find(filter).sort({ createdAt: -1 }).limit(40).lean(),
-      Notification.countDocuments({ ...visibleFilter, isRead: false }),
-      Notification.countDocuments(visibleFilter),
+      prisma.notification.findMany({
+        where: filterWhere,
+        orderBy: { createdAt: 'desc' },
+        take: 40,
+      }),
+      prisma.notification.count({ where: { ...visibleWhere, isRead: false } }),
+      prisma.notification.count({ where: visibleWhere }),
     ]);
 
-    return { notifications, unreadCount, totalCount };
+    return {
+      notifications: notifications.map(serializeNotification),
+      unreadCount,
+      totalCount,
+    };
   }
 
   static async markRead(id: string, userId: string) {
-    if (!mongoose.Types.ObjectId.isValid(id)) {
+    if (!isValidId(id)) {
       throw new AppError('Invalid notification ID', 400);
     }
-    await Notification.findOneAndUpdate(
-      { _id: id, recipient: userId },
-      { $set: { isRead: true } }
-    );
+    await prisma.notification.updateMany({
+      where: { id, recipientId: userId },
+      data: { isRead: true },
+    });
   }
 
   static async markAllRead(userId: string) {
-    await Notification.updateMany(
-      { recipient: userId, isRead: false, isDismissed: { $ne: true } },
-      { $set: { isRead: true } }
-    );
+    await prisma.notification.updateMany({
+      where: { recipientId: userId, isRead: false, isDismissed: false },
+      data: { isRead: true },
+    });
   }
 
   static async deleteOne(id: string, userId: string) {
-    if (!mongoose.Types.ObjectId.isValid(id)) {
+    if (!isValidId(id)) {
       throw new AppError('Invalid notification ID', 400);
     }
-    const existing = await Notification.findOne({ _id: id, recipient: userId });
+    const existing = await prisma.notification.findFirst({
+      where: { id, recipientId: userId },
+    });
     if (!existing) return;
 
     if (existing.sourceKey) {
-      existing.isRead = true;
-      existing.isDismissed = true;
-      await existing.save();
+      await prisma.notification.update({
+        where: { id: existing.id },
+        data: { isRead: true, isDismissed: true },
+      });
     } else {
-      await existing.deleteOne();
+      await prisma.notification.delete({ where: { id: existing.id } });
     }
   }
 
   static async clearRead(userId: string) {
     const [softRes, hardRes] = await Promise.all([
-      Notification.updateMany(
-        {
-          recipient: userId,
+      prisma.notification.updateMany({
+        where: {
+          recipientId: userId,
           isRead: true,
-          isDismissed: { $ne: true },
-          sourceKey: { $exists: true, $type: 'string' },
+          isDismissed: false,
+          sourceKey: { not: null },
         },
-        { $set: { isDismissed: true } }
-      ),
-      Notification.deleteMany({
-        recipient: userId,
-        isRead: true,
-        sourceKey: { $exists: false },
+        data: { isDismissed: true },
+      }),
+      prisma.notification.deleteMany({
+        where: {
+          recipientId: userId,
+          isRead: true,
+          sourceKey: null,
+        },
       }),
     ]);
-    return (softRes.modifiedCount || 0) + (hardRes.deletedCount || 0);
+    return (softRes.count || 0) + (hardRes.count || 0);
   }
 }

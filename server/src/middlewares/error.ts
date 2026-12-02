@@ -47,25 +47,22 @@ export function globalErrorHandler(
     return sendError(res, err.message, err.statusCode, err.details);
   }
 
-  // Mongoose duplicate key
-  if (err?.code === 11000) {
-    const field = Object.keys(err.keyValue || {})[0] || 'field';
-    return sendError(res, `A record with that ${field} already exists.`, 409);
+  // Prisma unique constraint violation
+  if (err?.code === 'P2002') {
+    const target = Array.isArray(err.meta?.target)
+      ? err.meta.target.join(', ')
+      : String(err.meta?.target || 'field');
+    return sendError(res, `A record with that ${target} already exists.`, 409);
   }
 
-  // Mongoose CastError or raw BSONError (invalid ObjectId)
-  if (err?.name === 'CastError' || err?.name === 'BSONError') {
-    const pathLabel = err?.path ? ` for ${err.path}` : '';
-    return sendError(res, `Invalid identifier provided${pathLabel}.`, 400);
+  // Prisma record not found
+  if (err?.code === 'P2025') {
+    return sendError(res, 'Requested record was not found.', 404);
   }
 
-  // Mongoose schema ValidationError (e.g. invalid Date or enum)
-  if (err?.name === 'ValidationError') {
-    const details = Object.values(err.errors || {}).map((e: any) => ({
-      field: e?.path || 'field',
-      message: e?.message || 'Invalid value',
-    }));
-    return sendError(res, 'Validation failed.', 422, details);
+  // Prisma foreign key / invalid identifier error
+  if (err?.code === 'P2003' || err?.code === 'P2023') {
+    return sendError(res, 'Invalid reference or identifier provided.', 400);
   }
 
   logger.error('Unhandled error:', err);

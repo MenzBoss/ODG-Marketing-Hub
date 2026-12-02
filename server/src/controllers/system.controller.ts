@@ -1,19 +1,37 @@
 import { Request, Response, NextFunction } from 'express';
-import { Setting } from '../models/Setting';
-import { AuditLog } from '../models/AuditLog';
+import { Prisma } from '@prisma/client';
+import { prisma } from '../config/db';
+import {
+  DEFAULT_LOSS_REASONS,
+  DEFAULT_PIPELINE_STAGES,
+  DEFAULT_SERVICE_TYPES,
+} from '../constants/defaults';
 import { NotificationService } from '../services/notification.service';
 import { sendSuccess } from '../utils/apiResponse';
 import { logAudit } from '../services/audit.service';
-import { escapeRegex } from '../utils/regex';
+import { serializeAuditLog, serializeSetting } from '../utils/prisma';
+
+async function getOrCreateGlobalSetting() {
+  let settings = await prisma.setting.findUnique({ where: { key: 'global' } });
+  if (!settings) {
+    settings = await prisma.setting.create({
+      data: {
+        key: 'global',
+        pipelineStages: DEFAULT_PIPELINE_STAGES as unknown as Prisma.InputJsonValue,
+        serviceTypes: DEFAULT_SERVICE_TYPES,
+        lossReasons: DEFAULT_LOSS_REASONS,
+        reportPresets: [] as unknown as Prisma.InputJsonValue,
+      },
+    });
+  }
+  return settings;
+}
 
 export class SystemController {
   static async getSettings(_req: Request, res: Response, next: NextFunction) {
     try {
-      let settings = await Setting.findOne({ key: 'global' });
-      if (!settings) {
-        settings = await Setting.create({ key: 'global' });
-      }
-      return sendSuccess(res, settings, 'System settings retrieved');
+      const settings = await getOrCreateGlobalSetting();
+      return sendSuccess(res, serializeSetting(settings), 'System settings retrieved');
     } catch (err) {
       next(err);
     }
@@ -21,21 +39,38 @@ export class SystemController {
 
   static async updateSettings(req: Request, res: Response, next: NextFunction) {
     try {
-      const settings = await Setting.findOneAndUpdate(
-        { key: 'global' },
-        { $set: { ...req.body, updatedBy: req.user?.userId } },
-        { new: true, upsert: true, runValidators: true }
-      );
+      await getOrCreateGlobalSetting();
+      const body = req.body || {};
+      const updateData: Prisma.SettingUncheckedUpdateInput = {
+        updatedById: req.user?.userId || null,
+      };
+      if (body.companyName !== undefined) updateData.companyName = body.companyName;
+      if (body.companyTagline !== undefined) updateData.companyTagline = body.companyTagline;
+      if (body.currencyCode !== undefined) updateData.currencyCode = body.currencyCode;
+      if (body.currencySymbol !== undefined) updateData.currencySymbol = body.currencySymbol;
+      if (body.timezone !== undefined) updateData.timezone = body.timezone;
+      if (body.staleLeadDays !== undefined) updateData.staleLeadDays = Number(body.staleLeadDays);
+      if (body.smsSenderId !== undefined) updateData.smsSenderId = body.smsSenderId;
+      if (body.pipelineStages !== undefined) {
+        updateData.pipelineStages = body.pipelineStages as Prisma.InputJsonValue;
+      }
+      if (body.serviceTypes !== undefined) updateData.serviceTypes = body.serviceTypes;
+      if (body.lossReasons !== undefined) updateData.lossReasons = body.lossReasons;
+
+      const settings = await prisma.setting.update({
+        where: { key: 'global' },
+        data: updateData,
+      });
 
       await logAudit({
         req,
         action: 'UPDATE',
         entityType: 'Setting',
-        entityId: settings._id.toString(),
+        entityId: settings.id,
         description: 'Updated system configuration settings',
       });
 
-      return sendSuccess(res, settings, 'Settings updated successfully');
+      return sendSuccess(res, serializeSetting(settings), 'Settings updated successfully');
     } catch (err) {
       next(err);
     }
@@ -96,24 +131,31 @@ export class SystemController {
       const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 30));
       const skip = (page - 1) * limit;
 
-      const filter: Record<string, unknown> = {};
-      if (req.query.action) filter.action = req.query.action;
-      if (req.query.entityType) filter.entityType = req.query.entityType;
-      if (req.query.actor) filter.actor = req.query.actor;
-      if (req.query.search) {
-        filter.description = new RegExp(escapeRegex(String(req.query.search).trim()), 'i');
+      const where: Prisma.AuditLogWhereInput = {};
+      if (req.query.action) where.action = String(req.query.action);
+      if (req.query.entityType) where.entityType = String(req.query.entityType);
+      if (req.query.actor) where.actorId = String(req.query.actor);
+      if (req.query.search && String(req.query.search).trim()) {
+        where.description = {
+          contains: String(req.query.search).trim(),
+          mode: 'insensitive',
+        };
       }
 
       const [logs, total] = await Promise.all([
-        AuditLog.find(filter)
-          .populate('actor', 'name email role')
-          .sort({ createdAt: -1 })
-          .skip(skip)
-          .limit(limit),
-        AuditLog.countDocuments(filter),
+        prisma.auditLog.findMany({
+          where,
+          include: {
+            actor: { select: { id: true, name: true, email: true, role: true } },
+          },
+          orderBy: { createdAt: 'desc' },
+          skip,
+          take: limit,
+        }),
+        prisma.auditLog.count({ where }),
       ]);
 
-      return sendSuccess(res, logs, 'Audit logs retrieved', 200, {
+      return sendSuccess(res, logs.map(serializeAuditLog), 'Audit logs retrieved', 200, {
         page,
         limit,
         total,

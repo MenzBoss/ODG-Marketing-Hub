@@ -1,12 +1,8 @@
 import request from 'supertest';
 import app from '../../src/app';
-import { connectDatabase, disconnectDatabase } from '../../src/config/db';
+import { connectDatabase, disconnectDatabase, prisma } from '../../src/config/db';
 import { ensureFoundationSeed } from '../../src/seed/seedFoundation';
 import { env } from '../../src/config/env';
-import { Lead } from '../../src/models/Lead';
-import { Activity } from '../../src/models/Activity';
-import { Channel } from '../../src/models/Channel';
-import { User } from '../../src/models/User';
 
 describe('Phase 6: Hubtel Customer SMS (1-to-1, Bulk, RBAC & Activity Auto-Logging)', () => {
   let adminToken = '';
@@ -40,16 +36,20 @@ describe('Phase 6: Hubtel Customer SMS (1-to-1, Bulk, RBAC & Activity Auto-Loggi
     kofiToken = kofiLogin.body.data.accessToken;
 
     const [kofiUser, abenaUser, ch] = await Promise.all([
-      User.findOne({ email: 'kofi@odgmarketing.com' }),
-      User.findOne({ email: 'abena@odgmarketing.com' }),
-      Channel.findOne({ code: 'whatsapp' }),
+      prisma.user.findUnique({ where: { email: 'kofi@odgmarketing.com' } }),
+      prisma.user.findUnique({ where: { email: 'abena@odgmarketing.com' } }),
+      prisma.channel.findUnique({ where: { code: 'whatsapp' } }),
     ]);
-    channelId = String(ch!._id);
+    channelId = ch!.id;
 
-    const kofiLead = await Lead.findOne({ assignedTo: kofiUser!._id, isDeleted: false });
-    const abenaLead = await Lead.findOne({ assignedTo: abenaUser!._id, isDeleted: false });
-    kofiLeadId = String(kofiLead!._id);
-    abenaLeadId = String(abenaLead!._id);
+    const kofiLead = await prisma.lead.findFirst({
+      where: { assignedToId: kofiUser!.id, isDeleted: false },
+    });
+    const abenaLead = await prisma.lead.findFirst({
+      where: { assignedToId: abenaUser!.id, isDeleted: false },
+    });
+    kofiLeadId = kofiLead!.id;
+    abenaLeadId = abenaLead!.id;
   });
 
   afterAll(async () => {
@@ -63,14 +63,16 @@ describe('Phase 6: Hubtel Customer SMS (1-to-1, Bulk, RBAC & Activity Auto-Loggi
 
     expect(res.status).toBe(200);
     expect(res.body.data.provider).toBe('hubtel');
-    expect(res.body.data.senderId).toBe('ODGHub');
+    expect(res.body.data.senderId).toBe(env.HUBTEL_SENDER_ID || 'ODGHub');
     expect(res.body.data.mode).toBe('sandbox');
     expect(res.body.data.configured).toBe(false);
   });
 
   it('Officer can send 1-to-1 SMS to their own lead, normalizing Ghana phone and auto-logging timeline activity', async () => {
-    const beforeLead = await Lead.findById(kofiLeadId);
-    const beforeCount = await Activity.countDocuments({ lead: kofiLeadId, type: 'sms' });
+    const beforeLead = await prisma.lead.findUnique({ where: { id: kofiLeadId } });
+    const beforeCount = await prisma.activity.count({
+      where: { leadId: kofiLeadId, type: 'sms' },
+    });
 
     const res = await request(app)
       .post('/api/v1/sms/send')
@@ -89,10 +91,12 @@ describe('Phase 6: Hubtel Customer SMS (1-to-1, Bulk, RBAC & Activity Auto-Loggi
     expect(res.body.data.segments).toBe(1);
     expect(res.body.data.activityId).toBeTruthy();
 
-    const afterCount = await Activity.countDocuments({ lead: kofiLeadId, type: 'sms' });
+    const afterCount = await prisma.activity.count({
+      where: { leadId: kofiLeadId, type: 'sms' },
+    });
     expect(afterCount).toBe(beforeCount + 1);
 
-    const afterLead = await Lead.findById(kofiLeadId);
+    const afterLead = await prisma.lead.findUnique({ where: { id: kofiLeadId } });
     expect(afterLead?.lastContactAt).toBeTruthy();
     if (beforeLead?.lastContactAt) {
       expect(afterLead!.lastContactAt!.getTime()).toBeGreaterThanOrEqual(
@@ -260,11 +264,13 @@ describe('Phase 6: Hubtel Customer SMS (1-to-1, Bulk, RBAC & Activity Auto-Loggi
       expect(capturedHeaders.Authorization).toBe(
         `Basic ${Buffer.from('test_client_id:test_client_secret').toString('base64')}`
       );
-      expect(capturedBody.From).toBe('ODGHub');
+      expect(capturedBody.From).toBe(env.HUBTEL_SENDER_ID || 'ODGHub');
       expect(capturedBody.To).toMatch(/^233\d{9}$/);
 
       // Now simulate Hubtel rejecting due to insufficient balance
-      const actCountBeforeFail = await Activity.countDocuments({ lead: abenaLeadId, type: 'sms' });
+      const actCountBeforeFail = await prisma.activity.count({
+        where: { leadId: abenaLeadId, type: 'sms' },
+      });
       global.fetch = jest.fn(async () => ({
         ok: false,
         status: 402,
@@ -289,7 +295,9 @@ describe('Phase 6: Hubtel Customer SMS (1-to-1, Bulk, RBAC & Activity Auto-Loggi
       expect(failRes.body.message).toContain('Insufficient SMS balance');
       expect(failRes.body.data.status).toBe('failed');
 
-      const actCountAfterFail = await Activity.countDocuments({ lead: abenaLeadId, type: 'sms' });
+      const actCountAfterFail = await prisma.activity.count({
+        where: { leadId: abenaLeadId, type: 'sms' },
+      });
       expect(actCountAfterFail).toBe(actCountBeforeFail);
     } finally {
       (env as any).HUBTEL_CLIENT_ID = prevId;

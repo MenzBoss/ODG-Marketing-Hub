@@ -381,13 +381,14 @@ describe('Full-Stack Audit Regression Tests', () => {
     expect(campRes.status).toBe(201);
     const campId = campRes.body.data._id;
 
+    const nextWeekIso = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
     const planRes = await request(app)
       .post('/api/v1/planner')
       .set('Authorization', `Bearer ${adminToken}`)
       .send({
         itemType: 'content',
         title: 'Linked Reel',
-        scheduledAt: '2026-12-01T10:00:00.000Z',
+        scheduledAt: nextWeekIso,
         channel: channelId,
         campaign: campId,
       });

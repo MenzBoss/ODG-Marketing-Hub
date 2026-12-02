@@ -1,7 +1,8 @@
 import { Request, Response, NextFunction } from 'express';
 import { verifyAccessToken, JwtPayload } from '../utils/jwt';
 import { AppError } from '../utils/AppError';
-import { User } from '../models/User';
+import { prisma } from '../config/db';
+import { UserRole } from '../constants/defaults';
 
 declare global {
   namespace Express {
@@ -27,7 +28,10 @@ export async function authenticate(req: Request, _res: Response, next: NextFunct
     }
 
     const decoded = verifyAccessToken(token);
-    const user = await User.findById(decoded.userId).select('name email role isActive').lean();
+    const user = await prisma.user.findUnique({
+      where: { id: decoded.userId },
+      select: { id: true, name: true, email: true, role: true, isActive: true },
+    });
 
     if (!user) {
       throw new AppError('User account no longer exists.', 401);
@@ -38,9 +42,9 @@ export async function authenticate(req: Request, _res: Response, next: NextFunct
     }
 
     req.user = {
-      userId: user._id.toString(),
+      userId: user.id,
       email: user.email,
-      role: user.role,
+      role: user.role as UserRole,
       name: user.name,
     };
 

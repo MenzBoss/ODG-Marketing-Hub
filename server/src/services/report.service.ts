@@ -1,17 +1,17 @@
-import mongoose from 'mongoose';
-import { Lead } from '../models/Lead';
-import { Channel } from '../models/Channel';
-import { Campaign } from '../models/Campaign';
-import { CampaignSpend } from '../models/CampaignSpend';
-import { Activity } from '../models/Activity';
-import { FollowUp } from '../models/FollowUp';
-import { User } from '../models/User';
-import { Target } from '../models/Target';
-import { Setting, DEFAULT_PIPELINE_STAGES } from '../models/Setting';
+import crypto from 'crypto';
+import { Prisma } from '@prisma/client';
+import { prisma } from '../config/db';
+import {
+  DEFAULT_LOSS_REASONS,
+  DEFAULT_PIPELINE_STAGES,
+  DEFAULT_SERVICE_TYPES,
+  IPipelineStage,
+  IReportPreset,
+} from '../constants/defaults';
+import { isValidId } from '../utils/prisma';
 import { KpiService } from './kpi.service';
 import {
   calculateConversionRate,
-  calculateQualificationRate,
   calculateCPL,
   calculateCPA,
   calculateROI,
@@ -73,8 +73,11 @@ export class ReportService {
       startDate: query.startDate,
       endDate: query.endDate,
     });
-    const settings = await Setting.findOne({ key: 'global' }).lean();
+    const settings = await prisma.setting.findUnique({ where: { key: 'global' } });
     const sym = settings?.currencySymbol || '₵';
+    const configuredStages = Array.isArray(settings?.pipelineStages)
+      ? (settings!.pipelineStages as unknown as IPipelineStage[])
+      : DEFAULT_PIPELINE_STAGES;
 
     const baseMeta = {
       reportType,
@@ -95,7 +98,7 @@ export class ReportService {
       case 'campaign-performance':
         return this.buildCampaignReport(window, sym, baseMeta, query.channel);
       case 'pipeline-funnel':
-        return this.buildPipelineReport(window, sym, baseMeta, settings?.pipelineStages);
+        return this.buildPipelineReport(window, sym, baseMeta, configuredStages);
       case 'officer-performance':
         return this.buildOfficerReport(window, sym, baseMeta, query.officer);
       case 'source-trends':
@@ -111,9 +114,6 @@ export class ReportService {
     }
   }
 
-  /**
-   * 1. Marketing Performance Summary Report
-   */
   private static async buildSummaryReport(
     window: ReturnType<typeof resolveDateRange>,
     sym: string,
@@ -125,20 +125,20 @@ export class ReportService {
     ]);
 
     const metricsList = [
-      { metric: 'Total New Leads', current: cur.newLeads, previous: prev.newLeads, unit: 'count' },
-      { metric: 'Qualified Leads', current: cur.qualifiedLeads, previous: prev.qualifiedLeads, unit: 'count' },
-      { metric: 'Qualification Rate (%)', current: cur.qualificationRate, previous: prev.qualificationRate, unit: '%' },
-      { metric: 'Conversions (Won Deals)', current: cur.wonLeads, previous: prev.wonLeads, unit: 'count' },
-      { metric: 'Conversion Rate (%)', current: cur.conversionRate, previous: prev.conversionRate, unit: '%' },
-      { metric: 'Lost Leads', current: cur.lostLeads, previous: prev.lostLeads, unit: 'count' },
-      { metric: 'Lost Rate (%)', current: cur.lostRate, previous: prev.lostRate, unit: '%' },
-      { metric: `Revenue Won (${sym})`, current: cur.revenueWon, previous: prev.revenueWon, unit: 'currency' },
-      { metric: `Active Pipeline Value (${sym})`, current: cur.pipelineValue, previous: prev.pipelineValue, unit: 'currency' },
-      { metric: 'Average Sales Cycle (Days)', current: cur.avgSalesCycle, previous: prev.avgSalesCycle, unit: 'days' },
-      { metric: `Total Marketing Spend (${sym})`, current: cur.totalSpend, previous: prev.totalSpend, unit: 'currency' },
-      { metric: `Cost per Lead - CPL (${sym})`, current: cur.cpl, previous: prev.cpl, unit: 'currency' },
-      { metric: `Cost per Acquisition - CPA (${sym})`, current: cur.cpa, previous: prev.cpa, unit: 'currency' },
-      { metric: 'Marketing ROI (%)', current: cur.roi, previous: prev.roi, unit: '%' },
+      { metric: 'Total New Leads', current: cur.newLeads, previous: prev.newLeads },
+      { metric: 'Qualified Leads', current: cur.qualifiedLeads, previous: prev.qualifiedLeads },
+      { metric: 'Qualification Rate (%)', current: cur.qualificationRate, previous: prev.qualificationRate },
+      { metric: 'Conversions (Won Deals)', current: cur.wonLeads, previous: prev.wonLeads },
+      { metric: 'Conversion Rate (%)', current: cur.conversionRate, previous: prev.conversionRate },
+      { metric: 'Lost Leads', current: cur.lostLeads, previous: prev.lostLeads },
+      { metric: 'Lost Rate (%)', current: cur.lostRate, previous: prev.lostRate },
+      { metric: `Revenue Won (${sym})`, current: cur.revenueWon, previous: prev.revenueWon },
+      { metric: `Active Pipeline Value (${sym})`, current: cur.pipelineValue, previous: prev.pipelineValue },
+      { metric: 'Average Sales Cycle (Days)', current: cur.avgSalesCycle, previous: prev.avgSalesCycle },
+      { metric: `Total Marketing Spend (${sym})`, current: cur.totalSpend, previous: prev.totalSpend },
+      { metric: `Cost per Lead - CPL (${sym})`, current: cur.cpl, previous: prev.cpl },
+      { metric: `Cost per Acquisition - CPA (${sym})`, current: cur.cpa, previous: prev.cpa },
+      { metric: 'Marketing ROI (%)', current: cur.roi, previous: prev.roi },
     ];
 
     const rows = metricsList.map((m) => ({
@@ -169,18 +169,12 @@ export class ReportService {
     };
   }
 
-  /**
-   * 2. Channel Performance Report
-   */
   private static async buildChannelReport(
     window: ReturnType<typeof resolveDateRange>,
     sym: string,
     baseMeta: any
   ): Promise<ReportPayload> {
-    const rows = await KpiService.getChannelPerformanceTable(
-      window.startDate,
-      window.endDate
-    );
+    const rows = await KpiService.getChannelPerformanceTable(window.startDate, window.endDate);
 
     const totalLeads = rows.reduce((s, r) => s + r.leads, 0);
     const totalWon = rows.reduce((s, r) => s + r.won, 0);
@@ -216,73 +210,61 @@ export class ReportService {
     };
   }
 
-  /**
-   * 3. Campaign Report (Spend vs Results)
-   */
   private static async buildCampaignReport(
     window: ReturnType<typeof resolveDateRange>,
     sym: string,
     baseMeta: any,
     channelFilter?: string
   ): Promise<ReportPayload> {
-    const filter: Record<string, any> = {};
-    if (channelFilter) filter.channel = channelFilter;
+    const where: Prisma.CampaignWhereInput = {};
+    if (channelFilter && isValidId(channelFilter)) where.channelId = channelFilter;
 
-    const campaigns = await Campaign.find(filter)
-      .populate('channel', 'name category')
-      .populate('owner', 'name')
-      .sort({ startDate: -1 })
-      .lean();
-
-    const [spendAgg, leadAgg] = await Promise.all([
-      CampaignSpend.aggregate([
-        {
-          $match: {
-            date: { $gte: window.startDate, $lte: window.endDate },
-          },
+    const [campaigns, spendGroups, leads] = await Promise.all([
+      prisma.campaign.findMany({
+        where,
+        include: {
+          channel: { select: { name: true, category: true } },
+          owner: { select: { name: true } },
         },
-        {
-          $group: {
-            _id: '$campaign',
-            spend: { $sum: '$amount' },
-          },
+        orderBy: { startDate: 'desc' },
+      }),
+      prisma.campaignSpend.groupBy({
+        by: ['campaignId'],
+        where: { date: { gte: window.startDate, lte: window.endDate } },
+        _sum: { amount: true },
+      }),
+      prisma.lead.findMany({
+        where: {
+          isDeleted: false,
+          campaignId: { not: null },
+          createdAt: { gte: window.startDate, lte: window.endDate },
         },
-      ]),
-      Lead.aggregate([
-        {
-          $match: {
-            isDeleted: false,
-            campaign: { $ne: null },
-            createdAt: { $gte: window.startDate, $lte: window.endDate },
-          },
-        },
-        {
-          $group: {
-            _id: '$campaign',
-            leads: { $sum: 1 },
-            qualified: {
-              $sum: { $cond: [{ $ne: ['$qualifiedAt', null] }, 1, 0] },
-            },
-            won: {
-              $sum: { $cond: [{ $eq: ['$stage', 'Won (Converted)'] }, 1, 0] },
-            },
-            revenue: {
-              $sum: {
-                $cond: [{ $eq: ['$stage', 'Won (Converted)'] }, '$actualValue', 0],
-              },
-            },
-          },
-        },
-      ]),
+        select: { campaignId: true, qualifiedAt: true, stage: true, actualValue: true },
+      }),
     ]);
 
-    const spendMap = new Map(spendAgg.map((s) => [String(s._id), round2(s.spend || 0)]));
-    const leadMap = new Map(leadAgg.map((l) => [String(l._id), l]));
+    const spendMap = new Map(
+      spendGroups.map((s) => [s.campaignId, round2(Number(s._sum.amount || 0))])
+    );
+    const leadMap = new Map<
+      string,
+      { leads: number; qualified: number; won: number; revenue: number }
+    >();
+    for (const l of leads) {
+      if (!l.campaignId) continue;
+      const entry = leadMap.get(l.campaignId) || { leads: 0, qualified: 0, won: 0, revenue: 0 };
+      entry.leads += 1;
+      if (l.qualifiedAt) entry.qualified += 1;
+      if (l.stage === 'Won (Converted)') {
+        entry.won += 1;
+        entry.revenue += Number(l.actualValue || 0);
+      }
+      leadMap.set(l.campaignId, entry);
+    }
 
-    const rows = campaigns.map((c: any) => {
-      const id = String(c._id);
-      const spend = spendMap.get(id) || 0;
-      const l = leadMap.get(id) || { leads: 0, qualified: 0, won: 0, revenue: 0 };
+    const rows = campaigns.map((c) => {
+      const spend = spendMap.get(c.id) || 0;
+      const l = leadMap.get(c.id) || { leads: 0, qualified: 0, won: 0, revenue: 0 };
       const revenue = round2(l.revenue || 0);
       return {
         name: c.name,
@@ -332,62 +314,43 @@ export class ReportService {
     };
   }
 
-  /**
-   * 4. Lead Pipeline Report (Leads per stage, aging, conversion funnel)
-   */
   private static async buildPipelineReport(
     window: ReturnType<typeof resolveDateRange>,
     sym: string,
     baseMeta: any,
-    configuredStages = DEFAULT_PIPELINE_STAGES
+    configuredStages: IPipelineStage[] = DEFAULT_PIPELINE_STAGES
   ): Promise<ReportPayload> {
-    const now = new Date();
-    const stageAgg = await Lead.aggregate([
-      {
-        $match: {
-          isDeleted: false,
-          createdAt: { $gte: window.startDate, $lte: window.endDate },
-        },
-      },
-      {
-        $group: {
-          _id: '$stage',
-          count: { $sum: 1 },
-          totalValue: {
-            $sum: {
-              $cond: [
-                { $eq: ['$stage', 'Won (Converted)'] },
-                '$actualValue',
-                '$estimatedValue',
-              ],
-            },
-          },
-          avgAgeDays: {
-            $avg: {
-              $divide: [
-                { $subtract: [now, '$createdAt'] },
-                1000 * 60 * 60 * 24,
-              ],
-            },
-          },
-        },
-      },
-    ]);
+    const nowMs = Date.now();
+    const leads = await prisma.lead.findMany({
+      where: { isDeleted: false, createdAt: { gte: window.startDate, lte: window.endDate } },
+      select: { stage: true, actualValue: true, estimatedValue: true, createdAt: true },
+    });
 
-    const map = new Map(stageAgg.map((s) => [String(s._id), s]));
-    const totalCount = stageAgg.reduce((acc, s) => acc + s.count, 0);
+    const map = new Map<string, { count: number; totalValue: number; ageSum: number }>();
+    for (const l of leads) {
+      const entry = map.get(l.stage) || { count: 0, totalValue: 0, ageSum: 0 };
+      entry.count += 1;
+      entry.totalValue +=
+        l.stage === 'Won (Converted)'
+          ? Number(l.actualValue || 0)
+          : Number(l.estimatedValue || 0);
+      entry.ageSum += (nowMs - new Date(l.createdAt).getTime()) / 86400000;
+      map.set(l.stage, entry);
+    }
+
+    const totalCount = leads.length;
 
     const rows = [...configuredStages]
       .sort((a, b) => a.order - b.order)
       .map((st) => {
-        const entry = map.get(st.name) || { count: 0, totalValue: 0, avgAgeDays: 0 };
+        const entry = map.get(st.name) || { count: 0, totalValue: 0, ageSum: 0 };
         return {
           order: st.order,
           stage: st.name,
           leadsCount: entry.count,
           sharePct: totalCount > 0 ? round2((entry.count / totalCount) * 100) : 0,
-          stageValue: round2(entry.totalValue || 0),
-          avgAgeDays: round2(entry.avgAgeDays || 0),
+          stageValue: round2(entry.totalValue),
+          avgAgeDays: entry.count > 0 ? round2(entry.ageSum / entry.count) : 0,
         };
       });
 
@@ -414,105 +377,94 @@ export class ReportService {
     };
   }
 
-  /**
-   * 5. Officer Performance Report
-   */
   private static async buildOfficerReport(
     window: ReturnType<typeof resolveDateRange>,
     sym: string,
     baseMeta: any,
     officerFilter?: string
   ): Promise<ReportPayload> {
-    const userFilter: Record<string, any> = {
-      role: { $in: ['admin', 'manager', 'officer'] },
-    };
-    if (officerFilter && mongoose.Types.ObjectId.isValid(officerFilter)) {
-      userFilter._id = new mongoose.Types.ObjectId(officerFilter);
-    }
-
-    const [officers, deletedLeadIds] = await Promise.all([
-      User.find(userFilter).lean(),
-      Lead.find({ isDeleted: true }).distinct('_id'),
-    ]);
-
+    const validOfficerId = officerFilter && isValidId(officerFilter) ? officerFilter : undefined;
     const now = new Date();
-    const [leadAgg, actAgg, targetList] = await Promise.all([
-      Lead.aggregate([
-        {
-          $match: {
-            isDeleted: false,
-            assignedTo:
-              officerFilter && mongoose.Types.ObjectId.isValid(officerFilter)
-                ? new mongoose.Types.ObjectId(officerFilter)
-                : { $ne: null },
-            createdAt: { $gte: window.startDate, $lte: window.endDate },
-          },
+
+    const [officers, leads, actGroups, targetList] = await Promise.all([
+      prisma.user.findMany({
+        where: {
+          role: { in: ['admin', 'manager', 'officer'] },
+          ...(validOfficerId ? { id: validOfficerId } : {}),
         },
-        {
-          $group: {
-            _id: '$assignedTo',
-            leadsHandled: { $sum: 1 },
-            qualifiedLeads: {
-              $sum: { $cond: [{ $ne: ['$qualifiedAt', null] }, 1, 0] },
-            },
-            wonLeads: {
-              $sum: { $cond: [{ $eq: ['$stage', 'Won (Converted)'] }, 1, 0] },
-            },
-            lostLeads: {
-              $sum: { $cond: [{ $eq: ['$stage', 'Lost'] }, 1, 0] },
-            },
-            revenueWon: {
-              $sum: {
-                $cond: [{ $eq: ['$stage', 'Won (Converted)'] }, '$actualValue', 0],
-              },
-            },
-          },
+        select: { id: true, name: true, role: true },
+      }),
+      prisma.lead.findMany({
+        where: {
+          isDeleted: false,
+          assignedToId: validOfficerId ? validOfficerId : { not: null },
+          createdAt: { gte: window.startDate, lte: window.endDate },
         },
-      ]),
-      Activity.aggregate([
-        {
-          $match: {
-            performedAt: { $gte: window.startDate, $lte: window.endDate },
-            ...(deletedLeadIds.length > 0 ? { lead: { $nin: deletedLeadIds } } : {}),
-            ...(officerFilter && mongoose.Types.ObjectId.isValid(officerFilter)
-              ? { performedBy: new mongoose.Types.ObjectId(officerFilter) }
-              : {}),
-          },
+        select: { assignedToId: true, qualifiedAt: true, stage: true, actualValue: true },
+      }),
+      prisma.activity.groupBy({
+        by: ['performedById'],
+        where: {
+          lead: { isDeleted: false },
+          performedAt: { gte: window.startDate, lte: window.endDate },
+          ...(validOfficerId ? { performedById: validOfficerId } : { performedById: { not: null } }),
         },
-        {
-          $group: {
-            _id: '$performedBy',
-            activitiesLogged: { $sum: 1 },
-          },
+        _count: { _all: true },
+      }),
+      prisma.target.findMany({
+        where: {
+          periodType: 'monthly',
+          year: now.getFullYear(),
+          month: now.getMonth() + 1,
+          scope: 'officer',
         },
-      ]),
-      Target.find({
-        periodType: 'monthly',
-        year: now.getFullYear(),
-        month: now.getMonth() + 1,
-        scope: 'officer',
-      }).lean(),
+      }),
     ]);
 
-    const leadMap = new Map(leadAgg.map((l) => [String(l._id), l]));
-    const actMap = new Map(actAgg.map((a) => [String(a._id), a.activitiesLogged as number]));
-    const targetMap = new Map(targetList.map((t) => [String(t.officer), t]));
-
-    const rows = officers.map((off) => {
-      const id = String(off._id);
-      const l = leadMap.get(id) || {
+    const leadMap = new Map<
+      string,
+      { leadsHandled: number; qualifiedLeads: number; wonLeads: number; lostLeads: number; revenueWon: number }
+    >();
+    for (const l of leads) {
+      if (!l.assignedToId) continue;
+      const entry = leadMap.get(l.assignedToId) || {
         leadsHandled: 0,
         qualifiedLeads: 0,
         wonLeads: 0,
         lostLeads: 0,
         revenueWon: 0,
       };
-      const activitiesLogged = actMap.get(id) || 0;
-      const t = targetMap.get(id);
+      entry.leadsHandled += 1;
+      if (l.qualifiedAt) entry.qualifiedLeads += 1;
+      if (l.stage === 'Won (Converted)') {
+        entry.wonLeads += 1;
+        entry.revenueWon += Number(l.actualValue || 0);
+      } else if (l.stage === 'Lost') {
+        entry.lostLeads += 1;
+      }
+      leadMap.set(l.assignedToId, entry);
+    }
+
+    const actMap = new Map(
+      actGroups.filter((a) => a.performedById).map((a) => [a.performedById!, a._count._all])
+    );
+    const targetMap = new Map(
+      targetList.filter((t) => t.officerId).map((t) => [t.officerId!, t])
+    );
+
+    const rows = officers.map((off) => {
+      const l = leadMap.get(off.id) || {
+        leadsHandled: 0,
+        qualifiedLeads: 0,
+        wonLeads: 0,
+        lostLeads: 0,
+        revenueWon: 0,
+      };
+      const activitiesLogged = actMap.get(off.id) || 0;
+      const t = targetMap.get(off.id);
       const revenueWon = round2(l.revenueWon || 0);
       const targetRev = t?.revenueTarget || 0;
-      const targetAttainmentPct =
-        targetRev > 0 ? round2((revenueWon / targetRev) * 100) : 0;
+      const targetAttainmentPct = targetRev > 0 ? round2((revenueWon / targetRev) * 100) : 0;
 
       return {
         officerName: off.name,
@@ -535,10 +487,7 @@ export class ReportService {
       subtitle: 'Leads handled, activities logged, conversions, revenue won, and target attainment per officer.',
       highlights: [
         { label: 'Team Members', value: rows.length },
-        {
-          label: 'Total Team Conversions',
-          value: rows.reduce((s, r) => s + r.wonLeads, 0),
-        },
+        { label: 'Total Team Conversions', value: rows.reduce((s, r) => s + r.wonLeads, 0) },
         {
           label: 'Total Team Revenue',
           value: `${sym}${round2(rows.reduce((s, r) => s + r.revenueWon, 0)).toLocaleString()}`,
@@ -559,65 +508,65 @@ export class ReportService {
     };
   }
 
-  /**
-   * 6. Lead Source Trend Report (Month-over-Month Channel Growth/Decline)
-   */
   private static async buildSourceTrendsReport(
     window: ReturnType<typeof resolveDateRange>,
     sym: string,
     baseMeta: any,
     channelFilter?: string
   ): Promise<ReportPayload> {
-    const matchFilter: Record<string, any> = {
+    const where: Prisma.LeadWhereInput = {
       isDeleted: false,
-      createdAt: { $gte: window.startDate, $lte: window.endDate },
+      createdAt: { gte: window.startDate, lte: window.endDate },
+      ...(channelFilter && isValidId(channelFilter) ? { channelId: channelFilter } : {}),
     };
-    if (channelFilter && mongoose.Types.ObjectId.isValid(channelFilter)) {
-      matchFilter.channel = new mongoose.Types.ObjectId(channelFilter);
+
+    const leads = await prisma.lead.findMany({
+      where,
+      select: {
+        createdAt: true,
+        stage: true,
+        actualValue: true,
+        channelId: true,
+        channel: { select: { name: true, category: true } },
+      },
+    });
+
+    const grouped = new Map<
+      string,
+      { month: string; channel: string; category: string; leads: number; won: number; revenue: number }
+    >();
+
+    for (const l of leads) {
+      if (!l.channel) continue;
+      const month = new Date(l.createdAt).toISOString().slice(0, 7);
+      const key = `${month}::${l.channelId}`;
+      const entry = grouped.get(key) || {
+        month,
+        channel: l.channel.name,
+        category: l.channel.category,
+        leads: 0,
+        won: 0,
+        revenue: 0,
+      };
+      entry.leads += 1;
+      if (l.stage === 'Won (Converted)') {
+        entry.won += 1;
+        entry.revenue += Number(l.actualValue || 0);
+      }
+      grouped.set(key, entry);
     }
 
-    const agg = await Lead.aggregate([
-      {
-        $match: matchFilter,
-      },
-      {
-        $group: {
-          _id: {
-            month: { $dateToString: { format: '%Y-%m', date: '$createdAt' } },
-            channel: '$channel',
-          },
-          leads: { $sum: 1 },
-          won: {
-            $sum: { $cond: [{ $eq: ['$stage', 'Won (Converted)'] }, 1, 0] },
-          },
-          revenue: {
-            $sum: {
-              $cond: [{ $eq: ['$stage', 'Won (Converted)'] }, '$actualValue', 0],
-            },
-          },
-        },
-      },
-      {
-        $lookup: {
-          from: 'channels',
-          localField: '_id.channel',
-          foreignField: '_id',
-          as: 'channelDoc',
-        },
-      },
-      { $unwind: '$channelDoc' },
-      { $sort: { '_id.month': 1, leads: -1 } },
-    ]);
-
-    const rows = agg.map((item) => ({
-      month: item._id.month,
-      channel: item.channelDoc.name,
-      category: item.channelDoc.category,
-      leads: item.leads,
-      won: item.won,
-      conversionRate: calculateConversionRate(item.won, item.leads),
-      revenue: round2(item.revenue || 0),
-    }));
+    const rows = Array.from(grouped.values())
+      .sort((a, b) => a.month.localeCompare(b.month) || b.leads - a.leads)
+      .map((item) => ({
+        month: item.month,
+        channel: item.channel,
+        category: item.category,
+        leads: item.leads,
+        won: item.won,
+        conversionRate: calculateConversionRate(item.won, item.leads),
+        revenue: round2(item.revenue),
+      }));
 
     return {
       ...baseMeta,
@@ -625,10 +574,7 @@ export class ReportService {
       subtitle: 'Monthly channel trajectory showing how each marketing avenue is growing over time.',
       highlights: [
         { label: 'Monthly Channel Records', value: rows.length },
-        {
-          label: 'Total Leads Tracked',
-          value: rows.reduce((s, r) => s + r.leads, 0),
-        },
+        { label: 'Total Leads Tracked', value: rows.reduce((s, r) => s + r.leads, 0) },
       ],
       columns: [
         { key: 'month', label: 'Month (YYYY-MM)', align: 'left' },
@@ -643,31 +589,31 @@ export class ReportService {
     };
   }
 
-  /**
-   * 7. Lost Leads Analysis Report
-   */
   private static async buildLostLeadsReport(
     window: ReturnType<typeof resolveDateRange>,
     sym: string,
     baseMeta: any,
     query: Record<string, any>
   ): Promise<ReportPayload> {
-    const filter: Record<string, any> = {
+    const where: Prisma.LeadWhereInput = {
       isDeleted: false,
       stage: 'Lost',
-      createdAt: { $gte: window.startDate, $lte: window.endDate },
+      createdAt: { gte: window.startDate, lte: window.endDate },
     };
-    if (query.channel) filter.channel = query.channel;
-    if (query.officer) filter.assignedTo = query.officer;
-    if (query.serviceInterest) filter.serviceInterest = query.serviceInterest;
+    if (query.channel && isValidId(query.channel)) where.channelId = query.channel;
+    if (query.officer && isValidId(query.officer)) where.assignedToId = query.officer;
+    if (query.serviceInterest) where.serviceInterest = query.serviceInterest;
 
-    const lostLeads = await Lead.find(filter)
-      .populate('channel', 'name category')
-      .populate('assignedTo', 'name')
-      .sort({ lostAt: -1, updatedAt: -1 })
-      .lean();
+    const lostLeads = await prisma.lead.findMany({
+      where,
+      include: {
+        channel: { select: { name: true, category: true } },
+        assignedTo: { select: { name: true } },
+      },
+      orderBy: [{ lostAt: 'desc' }, { updatedAt: 'desc' }],
+    });
 
-    const rows = lostLeads.map((l: any) => ({
+    const rows = lostLeads.map((l) => ({
       leadNumber: l.leadNumber,
       contactName: l.contactName,
       company: l.company || '—',
@@ -708,53 +654,42 @@ export class ReportService {
     };
   }
 
-  /**
-   * 8. Follow-up & Activity Report
-   */
   private static async buildActivityReport(
     window: ReturnType<typeof resolveDateRange>,
     _sym: string,
     baseMeta: any,
     officerFilter?: string
   ): Promise<ReportPayload> {
-    const deletedLeadIds = await Lead.find({ isDeleted: true }).distinct('_id');
-    const activeLeadFilter = deletedLeadIds.length > 0 ? { lead: { $nin: deletedLeadIds } } : {};
-
-    const actFilter: Record<string, any> = {
-      ...activeLeadFilter,
-      performedAt: { $gte: window.startDate, $lte: window.endDate },
-    };
-    const followUpMatch: Record<string, any> = {
-      ...activeLeadFilter,
-      dueDate: { $gte: window.startDate, $lte: window.endDate },
-    };
-
-    if (officerFilter && mongoose.Types.ObjectId.isValid(officerFilter)) {
-      actFilter.performedBy = officerFilter;
-      followUpMatch.assignedTo = new mongoose.Types.ObjectId(officerFilter);
-    }
+    const validOfficerId = officerFilter && isValidId(officerFilter) ? officerFilter : undefined;
 
     const [activities, followUpStats] = await Promise.all([
-      Activity.find(actFilter)
-        .populate('lead', 'leadNumber contactName company stage serviceInterest')
-        .populate('performedBy', 'name role')
-        .sort({ performedAt: -1 })
-        .limit(300)
-        .lean(),
-      FollowUp.aggregate([
-        { $match: followUpMatch },
-        {
-          $group: {
-            _id: '$status',
-            count: { $sum: 1 },
-          },
+      prisma.activity.findMany({
+        where: {
+          lead: { isDeleted: false },
+          performedAt: { gte: window.startDate, lte: window.endDate },
+          ...(validOfficerId ? { performedById: validOfficerId } : {}),
         },
-      ]),
+        include: {
+          lead: { select: { leadNumber: true, contactName: true, company: true, stage: true, serviceInterest: true } },
+          performedBy: { select: { name: true, role: true } },
+        },
+        orderBy: { performedAt: 'desc' },
+        take: 300,
+      }),
+      prisma.followUp.groupBy({
+        by: ['status'],
+        where: {
+          lead: { isDeleted: false },
+          dueDate: { gte: window.startDate, lte: window.endDate },
+          ...(validOfficerId ? { assignedToId: validOfficerId } : {}),
+        },
+        _count: { _all: true },
+      }),
     ]);
 
-    const statusMap = new Map(followUpStats.map((s) => [String(s._id), s.count as number]));
+    const statusMap = new Map(followUpStats.map((s) => [s.status, s._count._all]));
 
-    const rows = activities.map((a: any) => ({
+    const rows = activities.map((a) => ({
       date: new Date(a.performedAt).toISOString().slice(0, 16).replace('T', ' '),
       type: String(a.type).toUpperCase(),
       leadNumber: a.lead?.leadNumber || '—',
@@ -768,7 +703,7 @@ export class ReportService {
     return {
       ...baseMeta,
       title: '8. Follow-up & Sales Activity Report',
-      subtitle: 'Chronological audit of calls, WhatsApp messages, demos, meetings, and quotations.',
+      subtitle: 'Chronological audit of calls, SMS, WhatsApp messages, demos, meetings, and quotations.',
       highlights: [
         { label: 'Activities Logged', value: rows.length },
         { label: 'Pending Follow-ups', value: statusMap.get('pending') || 0 },
@@ -788,33 +723,33 @@ export class ReportService {
     };
   }
 
-  /**
-   * 9. Customer / Lead Master List Export
-   */
   private static async buildMasterLeadsReport(
     window: ReturnType<typeof resolveDateRange>,
     sym: string,
     baseMeta: any,
     query: Record<string, any>
   ): Promise<ReportPayload> {
-    const filter: Record<string, any> = {
+    const where: Prisma.LeadWhereInput = {
       isDeleted: false,
-      createdAt: { $gte: window.startDate, $lte: window.endDate },
+      createdAt: { gte: window.startDate, lte: window.endDate },
     };
-    if (query.channel) filter.channel = query.channel;
-    if (query.stage) filter.stage = query.stage;
-    if (query.officer) filter.assignedTo = query.officer;
-    if (query.serviceInterest) filter.serviceInterest = query.serviceInterest;
+    if (query.channel && isValidId(query.channel)) where.channelId = query.channel;
+    if (query.stage) where.stage = query.stage;
+    if (query.officer && isValidId(query.officer)) where.assignedToId = query.officer;
+    if (query.serviceInterest) where.serviceInterest = query.serviceInterest;
 
-    const leads = await Lead.find(filter)
-      .populate('channel', 'name category')
-      .populate('campaign', 'name')
-      .populate('assignedTo', 'name')
-      .sort({ createdAt: -1 })
-      .limit(1000)
-      .lean();
+    const leads = await prisma.lead.findMany({
+      where,
+      include: {
+        channel: { select: { name: true, category: true } },
+        campaign: { select: { name: true } },
+        assignedTo: { select: { name: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 1000,
+    });
 
-    const rows = leads.map((l: any) => ({
+    const rows = leads.map((l) => ({
       leadNumber: l.leadNumber,
       contactName: l.contactName,
       company: l.company || '—',
@@ -870,43 +805,66 @@ export class ReportService {
     };
   }
 
-  /**
-   * Report Filter Presets CRUD
-   */
-  static async listPresets() {
-    const setting = await Setting.findOne({ key: 'global' }).lean();
-    return setting?.reportPresets || [];
+  static async listPresets(): Promise<IReportPreset[]> {
+    const setting = await prisma.setting.findUnique({ where: { key: 'global' } });
+    return Array.isArray(setting?.reportPresets)
+      ? (setting!.reportPresets as unknown as IReportPreset[])
+      : [];
   }
 
   static async savePreset(
     input: { name: string; reportType: string; filters: Record<string, unknown> },
     actorName: string
-  ) {
-    const preset = {
-      id: new mongoose.Types.ObjectId().toString(),
+  ): Promise<IReportPreset[]> {
+    const preset: IReportPreset = {
+      id: crypto.randomUUID(),
       name: input.name,
       reportType: input.reportType,
       filters: input.filters || {},
       createdBy: actorName,
-      createdAt: new Date(),
+      createdAt: new Date().toISOString(),
     };
 
-    const setting = await Setting.findOneAndUpdate(
-      { key: 'global' },
-      { $push: { reportPresets: preset } },
-      { new: true, upsert: true }
-    ).lean();
+    const existing = await prisma.setting.findUnique({ where: { key: 'global' } });
+    const currentPresets: IReportPreset[] = Array.isArray(existing?.reportPresets)
+      ? (existing!.reportPresets as unknown as IReportPreset[])
+      : [];
+    const nextPresets = [...currentPresets, preset];
 
-    return setting?.reportPresets || [];
+    if (existing) {
+      await prisma.setting.update({
+        where: { key: 'global' },
+        data: { reportPresets: nextPresets as unknown as Prisma.InputJsonValue },
+      });
+    } else {
+      await prisma.setting.create({
+        data: {
+          key: 'global',
+          pipelineStages: DEFAULT_PIPELINE_STAGES as unknown as Prisma.InputJsonValue,
+          serviceTypes: DEFAULT_SERVICE_TYPES,
+          lossReasons: DEFAULT_LOSS_REASONS,
+          reportPresets: nextPresets as unknown as Prisma.InputJsonValue,
+        },
+      });
+    }
+
+    return nextPresets;
   }
 
-  static async deletePreset(presetId: string) {
-    const setting = await Setting.findOneAndUpdate(
-      { key: 'global' },
-      { $pull: { reportPresets: { id: presetId } } },
-      { new: true }
-    ).lean();
+  static async deletePreset(presetId: string): Promise<IReportPreset[]> {
+    const existing = await prisma.setting.findUnique({ where: { key: 'global' } });
+    const currentPresets: IReportPreset[] = Array.isArray(existing?.reportPresets)
+      ? (existing!.reportPresets as unknown as IReportPreset[])
+      : [];
+    const nextPresets = currentPresets.filter((p) => p.id !== presetId);
 
-    return setting?.reportPresets || [];
+    if (existing) {
+      await prisma.setting.update({
+        where: { key: 'global' },
+        data: { reportPresets: nextPresets as unknown as Prisma.InputJsonValue },
+      });
+    }
+
+    return nextPresets;
   }
 }

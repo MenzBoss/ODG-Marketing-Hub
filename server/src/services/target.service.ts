@@ -1,7 +1,6 @@
-import mongoose from 'mongoose';
-import { Target, ITarget } from '../models/Target';
-import { Lead } from '../models/Lead';
-import { CampaignSpend } from '../models/CampaignSpend';
+import { Prisma } from '@prisma/client';
+import { prisma } from '../config/db';
+import { isValidId, serializeTarget } from '../utils/prisma';
 import {
   calculateConversionRate,
   calculateCPL,
@@ -28,9 +27,14 @@ const EMPTY_TARGET_PROGRESS = {
   },
 };
 
+const TARGET_INCLUDE = {
+  channel: { select: { id: true, name: true, category: true, color: true } },
+  officer: { select: { id: true, name: true, email: true, role: true } },
+};
+
 export class TargetService {
   static getPeriodBounds(target: {
-    periodType: 'monthly' | 'quarterly';
+    periodType: 'monthly' | 'quarterly' | string;
     year: number;
     month?: number | null;
     quarter?: number | null;
@@ -48,101 +52,80 @@ export class TargetService {
     return { startDate, endDate };
   }
 
-  static async computeActualsForTarget(target: ITarget | Record<string, any>) {
+  static async computeActualsForTarget(target: Record<string, any>) {
     const { startDate, endDate } = this.getPeriodBounds(target as any);
 
-    const leadMatch: Record<string, any> = {
+    const leadWhere: Prisma.LeadWhereInput = {
       isDeleted: false,
-      createdAt: { $gte: startDate, $lte: endDate },
+      createdAt: { gte: startDate, lte: endDate },
     };
 
-    const spendMatch: Record<string, any> = {
-      date: { $gte: startDate, $lte: endDate },
+    const spendWhere: Prisma.CampaignSpendWhereInput = {
+      date: { gte: startDate, lte: endDate },
     };
 
     if (target.scope === 'channel') {
-      if (!target.channel) {
+      const chId = target.channelId || target.channel?.id || target.channel?._id || target.channel;
+      if (!chId || !isValidId(String(chId))) {
         return EMPTY_TARGET_PROGRESS;
       }
-      const chId = String(target.channel._id || target.channel);
-      if (!mongoose.Types.ObjectId.isValid(chId)) {
-        return EMPTY_TARGET_PROGRESS;
-      }
-      leadMatch.channel = new mongoose.Types.ObjectId(chId);
-      spendMatch.channel = new mongoose.Types.ObjectId(chId);
+      leadWhere.channelId = String(chId);
+      spendWhere.channelId = String(chId);
     } else if (target.scope === 'officer') {
-      if (!target.officer) {
+      const offId = target.officerId || target.officer?.id || target.officer?._id || target.officer;
+      if (!offId || !isValidId(String(offId))) {
         return EMPTY_TARGET_PROGRESS;
       }
-      const offId = String(target.officer._id || target.officer);
-      if (!mongoose.Types.ObjectId.isValid(offId)) {
-        return EMPTY_TARGET_PROGRESS;
-      }
-      leadMatch.assignedTo = new mongoose.Types.ObjectId(offId);
+      leadWhere.assignedToId = String(offId);
     }
 
-    const [leadAgg, spendAgg] = await Promise.all([
-      Lead.aggregate([
-        { $match: leadMatch },
-        {
-          $group: {
-            _id: null,
-            totalLeads: { $sum: 1 },
-            qualifiedLeads: {
-              $sum: { $cond: [{ $ne: ['$qualifiedAt', null] }, 1, 0] },
-            },
-            wonLeads: {
-              $sum: { $cond: [{ $eq: ['$stage', 'Won (Converted)'] }, 1, 0] },
-            },
-            revenue: {
-              $sum: {
-                $cond: [{ $eq: ['$stage', 'Won (Converted)'] }, '$actualValue', 0],
-              },
-            },
-          },
-        },
-      ]),
+    const [leads, spendAgg] = await Promise.all([
+      prisma.lead.findMany({
+        where: leadWhere,
+        select: { qualifiedAt: true, stage: true, actualValue: true },
+      }),
       target.scope === 'officer'
-        ? Promise.resolve([{ totalSpend: 0 }])
-        : CampaignSpend.aggregate([
-          { $match: spendMatch },
-          {
-            $group: {
-              _id: null,
-              totalSpend: { $sum: '$amount' },
-            },
-          },
-        ]),
+        ? Promise.resolve({ _sum: { amount: 0 } })
+        : prisma.campaignSpend.aggregate({
+            where: spendWhere,
+            _sum: { amount: true },
+          }),
     ]);
 
-    const l = leadAgg[0] || {
-      totalLeads: 0,
-      qualifiedLeads: 0,
-      wonLeads: 0,
-      revenue: 0,
-    };
-    const totalSpend = spendAgg[0]?.totalSpend || 0;
-    const conversionRate = calculateConversionRate(l.wonLeads, l.totalLeads);
-    const cpl = calculateCPL(totalSpend, l.totalLeads);
+    let qualifiedLeads = 0;
+    let wonLeads = 0;
+    let revenueRaw = 0;
+    for (const l of leads) {
+      if (l.qualifiedAt) qualifiedLeads += 1;
+      if (l.stage === 'Won (Converted)') {
+        wonLeads += 1;
+        revenueRaw += Number(l.actualValue || 0);
+      }
+    }
+
+    const totalLeads = leads.length;
+    const totalSpend = Number(spendAgg._sum.amount || 0);
+    const conversionRate = calculateConversionRate(wonLeads, totalLeads);
+    const cpl = calculateCPL(totalSpend, totalLeads);
 
     const pct = (actual: number, goal: number) =>
       goal > 0 ? round2((actual / goal) * 100) : 0;
 
     return {
       actuals: {
-        totalLeads: l.totalLeads,
-        qualifiedLeads: l.qualifiedLeads,
-        wonLeads: l.wonLeads,
-        revenue: round2(l.revenue || 0),
+        totalLeads,
+        qualifiedLeads,
+        wonLeads,
+        revenue: round2(revenueRaw),
         conversionRate,
         cpl,
         totalSpend: round2(totalSpend),
       },
       attainment: {
-        totalLeadsPct: pct(l.totalLeads, target.totalLeadsTarget),
-        qualifiedLeadsPct: pct(l.qualifiedLeads, target.qualifiedLeadsTarget),
-        wonLeadsPct: pct(l.wonLeads, target.wonLeadsTarget),
-        revenuePct: pct(l.revenue, target.revenueTarget),
+        totalLeadsPct: pct(totalLeads, target.totalLeadsTarget),
+        qualifiedLeadsPct: pct(qualifiedLeads, target.qualifiedLeadsTarget),
+        wonLeadsPct: pct(wonLeads, target.wonLeadsTarget),
+        revenuePct: pct(revenueRaw, target.revenueTarget),
         conversionRatePct: pct(conversionRate, target.conversionRateTarget),
       },
     };
@@ -155,30 +138,29 @@ export class TargetService {
     quarter?: string | number;
     scope?: 'overall' | 'channel' | 'officer';
   }) {
-    const filter: Record<string, any> = {};
-    if (query.periodType) filter.periodType = query.periodType;
-    if (query.year && Number.isFinite(Number(query.year))) filter.year = Number(query.year);
-    if (query.month && Number.isFinite(Number(query.month))) filter.month = Number(query.month);
-    if (query.quarter && Number.isFinite(Number(query.quarter))) filter.quarter = Number(query.quarter);
-    if (query.scope) filter.scope = query.scope;
+    const where: Prisma.TargetWhereInput = {};
+    if (query.periodType) where.periodType = query.periodType;
+    if (query.year && Number.isFinite(Number(query.year))) where.year = Number(query.year);
+    if (query.month && Number.isFinite(Number(query.month))) where.month = Number(query.month);
+    if (query.quarter && Number.isFinite(Number(query.quarter))) where.quarter = Number(query.quarter);
+    if (query.scope) where.scope = query.scope;
 
-    const targets = await Target.find(filter)
-      .populate('channel', 'name category color')
-      .populate('officer', 'name email role')
-      .sort({ year: -1, month: -1, quarter: -1, scope: 1 })
-      .lean();
+    const targets = await prisma.target.findMany({
+      where,
+      include: TARGET_INCLUDE,
+      orderBy: [{ year: 'desc' }, { month: 'desc' }, { quarter: 'desc' }, { scope: 'asc' }],
+    });
 
-    const enriched = await Promise.all(
+    return Promise.all(
       targets.map(async (t) => {
-        const progress = await this.computeActualsForTarget(t);
+        const serialized = serializeTarget(t);
+        const progress = await this.computeActualsForTarget(serialized);
         return {
-          ...t,
+          ...serialized,
           ...progress,
         };
       })
     );
-
-    return enriched;
   }
 
   static async upsertTarget(input: Record<string, any>, actorUserId: string) {
@@ -192,7 +174,7 @@ export class TargetService {
       if (!input.channel) {
         throw new AppError('Channel is required when target scope is set to channel.', 400);
       }
-      if (!mongoose.Types.ObjectId.isValid(String(input.channel))) {
+      if (!isValidId(String(input.channel))) {
         throw new AppError('Invalid channel identifier.', 400);
       }
     }
@@ -200,62 +182,72 @@ export class TargetService {
       if (!input.officer) {
         throw new AppError('Marketing officer is required when target scope is set to officer.', 400);
       }
-      if (!mongoose.Types.ObjectId.isValid(String(input.officer))) {
+      if (!isValidId(String(input.officer))) {
         throw new AppError('Invalid marketing officer identifier.', 400);
       }
     }
 
-    const channel =
-      scope === 'channel' && input.channel ? new mongoose.Types.ObjectId(input.channel) : null;
-    const officer =
-      scope === 'officer' && input.officer ? new mongoose.Types.ObjectId(input.officer) : null;
+    const channelId = scope === 'channel' && input.channel ? String(input.channel) : null;
+    const officerId = scope === 'officer' && input.officer ? String(input.officer) : null;
 
-    const filter = {
+    const existing = await prisma.target.findFirst({
+      where: {
+        periodType,
+        year,
+        month,
+        quarter,
+        scope,
+        channelId,
+        officerId,
+      },
+      select: { id: true },
+    });
+
+    const data = {
       periodType,
       year,
       month,
       quarter,
       scope,
-      channel,
-      officer,
+      channelId,
+      officerId,
+      totalLeadsTarget: Number(input.totalLeadsTarget) || 0,
+      qualifiedLeadsTarget: Number(input.qualifiedLeadsTarget) || 0,
+      wonLeadsTarget: Number(input.wonLeadsTarget) || 0,
+      revenueTarget: Number(input.revenueTarget) || 0,
+      conversionRateTarget: Number(input.conversionRateTarget) || 0,
+      cplTarget: Number(input.cplTarget) || 0,
+      notes: input.notes ? String(input.notes).trim() : '',
+      updatedById: actorUserId,
     };
 
-    const target = await Target.findOneAndUpdate(
-      filter,
-      {
-        $set: {
-          ...filter,
-          totalLeadsTarget: Number(input.totalLeadsTarget) || 0,
-          qualifiedLeadsTarget: Number(input.qualifiedLeadsTarget) || 0,
-          wonLeadsTarget: Number(input.wonLeadsTarget) || 0,
-          revenueTarget: Number(input.revenueTarget) || 0,
-          conversionRateTarget: Number(input.conversionRateTarget) || 0,
-          cplTarget: Number(input.cplTarget) || 0,
-          notes: input.notes ? String(input.notes).trim() : '',
-          updatedBy: actorUserId,
-        },
-      },
-      { new: true, upsert: true, runValidators: true }
-    )
-      .populate('channel', 'name category color')
-      .populate('officer', 'name email role')
-      .lean();
+    const target = existing
+      ? await prisma.target.update({
+          where: { id: existing.id },
+          data,
+          include: TARGET_INCLUDE,
+        })
+      : await prisma.target.create({
+          data,
+          include: TARGET_INCLUDE,
+        });
 
-    if (!target) {
-      throw new AppError('Failed to save KPI target.', 500);
-    }
-
-    const progress = await this.computeActualsForTarget(target);
+    const serialized = serializeTarget(target);
+    const progress = await this.computeActualsForTarget(serialized);
     return {
-      ...target,
+      ...serialized,
       ...progress,
     };
   }
 
   static async deleteTarget(id: string) {
-    const deleted = await Target.findByIdAndDelete(id);
-    if (!deleted) {
+    if (!isValidId(id)) {
+      throw new AppError('Invalid target identifier.', 400);
+    }
+    const existing = await prisma.target.findUnique({ where: { id }, select: { id: true } });
+    if (!existing) {
       throw new AppError('Target not found.', 404);
     }
+    await prisma.target.delete({ where: { id } });
   }
 }

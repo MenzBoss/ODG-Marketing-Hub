@@ -1,8 +1,6 @@
-import { FilterQuery } from 'mongoose';
-import { Activity } from '../models/Activity';
-import { FollowUp, IFollowUp } from '../models/FollowUp';
-import { Lead } from '../models/Lead';
-import { Notification } from '../models/Notification';
+import { Prisma } from '@prisma/client';
+import { prisma } from '../config/db';
+import { isValidId, serializeActivity, serializeFollowUp } from '../utils/prisma';
 import { AppError } from '../utils/AppError';
 import { parseDateInput } from '../utils/kpiFormulas';
 
@@ -13,16 +11,18 @@ export interface ActivityActor {
 
 export class ActivityService {
   static async syncLeadNextFollowUp(leadId: string) {
-    const nextPending = await FollowUp.findOne({
-      lead: leadId,
-      status: 'pending',
-    })
-      .sort({ dueDate: 1 })
-      .select('dueDate')
-      .lean();
+    const nextPending = await prisma.followUp.findFirst({
+      where: {
+        leadId,
+        status: 'pending',
+      },
+      orderBy: { dueDate: 'asc' },
+      select: { dueDate: true },
+    });
 
-    await Lead.findByIdAndUpdate(leadId, {
-      $set: { nextFollowUpAt: nextPending ? nextPending.dueDate : null },
+    await prisma.lead.update({
+      where: { id: leadId },
+      data: { nextFollowUpAt: nextPending ? nextPending.dueDate : null },
     });
   }
 
@@ -44,44 +44,57 @@ export class ActivityService {
     },
     actor: ActivityActor | string
   ) {
+    if (!isValidId(leadId)) {
+      throw new AppError('Invalid lead identifier.', 400);
+    }
+
     const actorUserId = typeof actor === 'string' ? actor : actor.userId;
     const actorRole = typeof actor === 'string' ? 'admin' : actor.role;
 
-    const lead = await Lead.findOne({ _id: leadId, isDeleted: false });
+    const lead = await prisma.lead.findFirst({
+      where: { id: leadId, isDeleted: false },
+    });
     if (!lead) {
       throw new AppError('Lead not found.', 404);
     }
 
     if (
       actorRole === 'officer' &&
-      lead.assignedTo &&
-      String(lead.assignedTo) !== String(actorUserId)
+      lead.assignedToId &&
+      lead.assignedToId !== String(actorUserId)
     ) {
       throw new AppError('Officers can only log activities on their own assigned leads.', 403);
     }
 
     const performedAt = input.performedAt ? parseDateInput(input.performedAt, 'noon') : new Date();
 
-    const activity = await Activity.create({
-      lead: lead._id,
-      type: input.type,
-      subject: input.subject,
-      description: input.description,
-      outcome: input.outcome,
-      performedAt,
-      performedBy: actorUserId,
+    const activity = await prisma.activity.create({
+      data: {
+        leadId: lead.id,
+        type: input.type,
+        subject: input.subject.trim(),
+        description: input.description?.trim() || null,
+        outcome: input.outcome?.trim() || null,
+        performedAt,
+        performedById: actorUserId,
+      },
+      include: {
+        performedBy: { select: { id: true, name: true, email: true, role: true } },
+      },
     });
 
     if (!lead.lastContactAt || performedAt.getTime() > new Date(lead.lastContactAt).getTime()) {
-      lead.lastContactAt = performedAt;
-      await lead.save();
+      await prisma.lead.update({
+        where: { id: lead.id },
+        data: { lastContactAt: performedAt },
+      });
     }
 
     if (input.scheduleFollowUp) {
       await this.createFollowUp(
         {
-          lead: String(lead._id),
-          assignedTo: lead.assignedTo ? String(lead.assignedTo) : actorUserId,
+          lead: lead.id,
+          assignedTo: lead.assignedToId || actorUserId,
           dueDate: input.scheduleFollowUp.dueDate,
           type: input.scheduleFollowUp.type || 'call',
           priority: input.scheduleFollowUp.priority || 'Medium',
@@ -92,18 +105,31 @@ export class ActivityService {
       );
     }
 
-    return Activity.findById(activity._id).populate('performedBy', 'name email role');
+    return serializeActivity(activity);
   }
 
   static async listActivitiesForLead(leadId: string) {
-    const leadExists = await Lead.exists({ _id: leadId, isDeleted: false });
+    if (!isValidId(leadId)) {
+      throw new AppError('Invalid lead identifier.', 400);
+    }
+
+    const leadExists = await prisma.lead.findFirst({
+      where: { id: leadId, isDeleted: false },
+      select: { id: true },
+    });
     if (!leadExists) {
       throw new AppError('Lead not found.', 404);
     }
-    return Activity.find({ lead: leadId })
-      .populate('performedBy', 'name email role')
-      .sort({ performedAt: -1, createdAt: -1 })
-      .lean();
+
+    const activities = await prisma.activity.findMany({
+      where: { leadId },
+      include: {
+        performedBy: { select: { id: true, name: true, email: true, role: true } },
+      },
+      orderBy: [{ performedAt: 'desc' }, { createdAt: 'desc' }],
+    });
+
+    return activities.map(serializeActivity);
   }
 
   static async createFollowUp(
@@ -118,55 +144,86 @@ export class ActivityService {
     },
     actor: ActivityActor | string
   ) {
+    if (!isValidId(input.lead)) {
+      throw new AppError('Invalid lead identifier.', 400);
+    }
+
     const actorUserId = typeof actor === 'string' ? actor : actor.userId;
     const actorRole = typeof actor === 'string' ? 'admin' : actor.role;
 
-    const lead = await Lead.findOne({ _id: input.lead, isDeleted: false });
+    const lead = await prisma.lead.findFirst({
+      where: { id: input.lead, isDeleted: false },
+    });
     if (!lead) {
       throw new AppError('Lead not found.', 404);
     }
 
     if (
       actorRole === 'officer' &&
-      lead.assignedTo &&
-      String(lead.assignedTo) !== String(actorUserId)
+      lead.assignedToId &&
+      lead.assignedToId !== String(actorUserId)
     ) {
-      throw new AppError('Officers can only schedule follow-ups for their own assigned leads.', 403);
+      throw new AppError(
+        'Officers can only schedule follow-ups for their own assigned leads.',
+        403
+      );
     }
 
     const assignedTo =
       actorRole === 'officer'
         ? actorUserId
-        : input.assignedTo || (lead.assignedTo ? String(lead.assignedTo) : actorUserId);
+        : input.assignedTo || lead.assignedToId || actorUserId;
 
-    const followUp = await FollowUp.create({
-      lead: lead._id,
-      assignedTo,
-      dueDate: parseDateInput(input.dueDate, 'noon'),
-      type: input.type || 'call',
-      priority: input.priority || 'Medium',
-      title: input.title,
-      notes: input.notes,
-      status: 'pending',
-      createdBy: actorUserId,
+    if (assignedTo && !isValidId(assignedTo)) {
+      throw new AppError('Invalid assigned user identifier.', 400);
+    }
+
+    const dueDate = parseDateInput(input.dueDate, 'noon');
+
+    const followUp = await prisma.followUp.create({
+      data: {
+        leadId: lead.id,
+        assignedToId: assignedTo,
+        dueDate,
+        type: input.type || 'call',
+        priority: input.priority || 'Medium',
+        title: input.title.trim(),
+        notes: input.notes?.trim() || null,
+        status: 'pending',
+        createdById: actorUserId,
+      },
+      include: {
+        lead: {
+          select: {
+            id: true,
+            leadNumber: true,
+            contactName: true,
+            company: true,
+            phone: true,
+            stage: true,
+            serviceInterest: true,
+          },
+        },
+        assignedTo: { select: { id: true, name: true, email: true } },
+        createdBy: { select: { id: true, name: true, email: true } },
+      },
     });
 
-    await this.syncLeadNextFollowUp(String(lead._id));
+    await this.syncLeadNextFollowUp(lead.id);
 
     if (String(assignedTo) !== String(actorUserId)) {
-      await Notification.create({
-        recipient: assignedTo,
-        type: 'followup_due',
-        title: `Follow-Up Scheduled: ${lead.contactName}`,
-        message: `${followUp.title} due on ${new Date(followUp.dueDate).toLocaleDateString()}`,
-        link: `/leads/${lead._id}`,
+      await prisma.notification.create({
+        data: {
+          recipientId: assignedTo,
+          type: 'followup_due',
+          title: `Follow-Up Scheduled: ${lead.contactName}`,
+          message: `${followUp.title} due on ${new Date(followUp.dueDate).toLocaleDateString()}`,
+          link: `/leads/${lead.id}`,
+        },
       });
     }
 
-    return FollowUp.findById(followUp._id)
-      .populate('lead', 'leadNumber contactName company phone stage serviceInterest')
-      .populate('assignedTo', 'name email')
-      .populate('createdBy', 'name email');
+    return serializeFollowUp(followUp);
   }
 
   static async listFollowUps(query: {
@@ -174,14 +231,18 @@ export class ActivityService {
     assignedTo?: string;
     status?: string;
   }) {
-    const deletedLeadIds = await Lead.find({ isDeleted: true }).distinct('_id');
-    const activeLeadMatch = deletedLeadIds.length > 0 ? { lead: { $nin: deletedLeadIds } } : {};
-
-    const filter: FilterQuery<IFollowUp> = { ...activeLeadMatch };
+    const baseWhere: Prisma.FollowUpWhereInput = {
+      lead: { isDeleted: false },
+    };
 
     if (query.assignedTo) {
-      filter.assignedTo = query.assignedTo as any;
+      if (!isValidId(query.assignedTo)) {
+        throw new AppError('Invalid assigned user identifier.', 400);
+      }
+      baseWhere.assignedToId = query.assignedTo;
     }
+
+    const filter: Prisma.FollowUpWhereInput = { ...baseWhere };
 
     const now = new Date();
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
@@ -189,59 +250,58 @@ export class ActivityService {
 
     if (query.bucket === 'overdue') {
       filter.status = 'pending';
-      filter.dueDate = { $lt: startOfToday };
+      filter.dueDate = { lt: startOfToday };
     } else if (query.bucket === 'today') {
       filter.status = 'pending';
-      filter.dueDate = { $gte: startOfToday, $lte: endOfToday };
+      filter.dueDate = { gte: startOfToday, lte: endOfToday };
     } else if (query.bucket === 'upcoming') {
       filter.status = 'pending';
-      filter.dueDate = { $gt: endOfToday };
+      filter.dueDate = { gt: endOfToday };
     } else if (query.bucket === 'completed') {
       filter.status = 'completed';
     } else if (query.status) {
-      filter.status = query.status as any;
+      filter.status = query.status;
     }
 
-    const countBase: FilterQuery<IFollowUp> = {
-      ...activeLeadMatch,
-      ...(query.assignedTo ? { assignedTo: query.assignedTo as any } : {}),
-    };
-
     const [followUps, overdueCount, todayCount, upcomingCount, completedCount] = await Promise.all([
-      FollowUp.find(filter)
-        .populate({
-          path: 'lead',
-          select: 'leadNumber contactName company phone stage serviceInterest channel isDeleted',
-          populate: { path: 'channel', select: 'name color' },
-        })
-        .populate('assignedTo', 'name email role')
-        .populate('createdBy', 'name email')
-        .sort({ status: -1, dueDate: 1 })
-        .limit(200)
-        .lean(),
-      FollowUp.countDocuments({
-        ...countBase,
-        status: 'pending',
-        dueDate: { $lt: startOfToday },
+      prisma.followUp.findMany({
+        where: filter,
+        include: {
+          lead: {
+            select: {
+              id: true,
+              leadNumber: true,
+              contactName: true,
+              company: true,
+              phone: true,
+              stage: true,
+              serviceInterest: true,
+              isDeleted: true,
+              channel: { select: { id: true, name: true, color: true } },
+            },
+          },
+          assignedTo: { select: { id: true, name: true, email: true, role: true } },
+          createdBy: { select: { id: true, name: true, email: true } },
+        },
+        orderBy: [{ status: 'desc' }, { dueDate: 'asc' }],
+        take: 200,
       }),
-      FollowUp.countDocuments({
-        ...countBase,
-        status: 'pending',
-        dueDate: { $gte: startOfToday, $lte: endOfToday },
+      prisma.followUp.count({
+        where: { ...baseWhere, status: 'pending', dueDate: { lt: startOfToday } },
       }),
-      FollowUp.countDocuments({
-        ...countBase,
-        status: 'pending',
-        dueDate: { $gt: endOfToday },
+      prisma.followUp.count({
+        where: { ...baseWhere, status: 'pending', dueDate: { gte: startOfToday, lte: endOfToday } },
       }),
-      FollowUp.countDocuments({
-        ...countBase,
-        status: 'completed',
+      prisma.followUp.count({
+        where: { ...baseWhere, status: 'pending', dueDate: { gt: endOfToday } },
+      }),
+      prisma.followUp.count({
+        where: { ...baseWhere, status: 'completed' },
       }),
     ]);
 
     return {
-      followUps: followUps.filter((f: any) => f.lead && !f.lead.isDeleted),
+      followUps: followUps.filter((f) => f.lead && !f.lead.isDeleted).map(serializeFollowUp),
       counts: {
         overdue: overdueCount,
         today: todayCount,
@@ -256,58 +316,78 @@ export class ActivityService {
     input: { status: 'completed' | 'cancelled' | 'pending'; outcomeNote?: string },
     actor: ActivityActor | string
   ) {
+    if (!isValidId(id)) {
+      throw new AppError('Invalid follow-up identifier.', 400);
+    }
+
     const actorUserId = typeof actor === 'string' ? actor : actor.userId;
     const actorRole = typeof actor === 'string' ? 'admin' : actor.role;
 
-    const followUp = await FollowUp.findById(id);
+    const followUp = await prisma.followUp.findUnique({
+      where: { id },
+      include: { lead: { select: { id: true, isDeleted: true } } },
+    });
     if (!followUp) {
       throw new AppError('Follow-up task not found.', 404);
     }
 
-    const activeLead = await Lead.exists({ _id: followUp.lead, isDeleted: false });
-    if (!activeLead) {
+    if (!followUp.lead || followUp.lead.isDeleted) {
       throw new AppError('Associated lead is no longer active.', 404);
     }
 
-    if (actorRole === 'officer' && String(followUp.assignedTo) !== String(actorUserId)) {
+    if (actorRole === 'officer' && followUp.assignedToId !== String(actorUserId)) {
       throw new AppError('Officers can only update their own assigned follow-up tasks.', 403);
     }
 
     const prevStatus = followUp.status;
-    followUp.status = input.status;
-    followUp.outcomeNote = input.outcomeNote || followUp.outcomeNote;
-    followUp.completedAt = input.status === 'completed' ? new Date() : null;
-    await followUp.save();
+    const updated = await prisma.followUp.update({
+      where: { id },
+      data: {
+        status: input.status,
+        outcomeNote: input.outcomeNote !== undefined ? input.outcomeNote : followUp.outcomeNote,
+        completedAt: input.status === 'completed' ? new Date() : null,
+      },
+      include: {
+        lead: {
+          select: { id: true, leadNumber: true, contactName: true, company: true, phone: true, stage: true },
+        },
+        assignedTo: { select: { id: true, name: true, email: true } },
+      },
+    });
 
     if (input.status === 'completed' && prevStatus !== 'completed') {
       const now = new Date();
-      await Activity.create({
-        lead: followUp.lead,
-        type: followUp.type === 'other' ? 'note' : followUp.type,
-        subject: `Completed follow-up: ${followUp.title}`,
-        outcome: input.outcomeNote || 'Completed on schedule',
-        performedAt: now,
-        performedBy: actorUserId,
+      await prisma.activity.create({
+        data: {
+          leadId: followUp.leadId,
+          type: followUp.type === 'other' ? 'note' : followUp.type,
+          subject: `Completed follow-up: ${followUp.title}`,
+          outcome: input.outcomeNote || 'Completed on schedule',
+          performedAt: now,
+          performedById: actorUserId,
+        },
       });
-      await Lead.findByIdAndUpdate(followUp.lead, {
-        $set: { lastContactAt: now },
+      await prisma.lead.update({
+        where: { id: followUp.leadId },
+        data: { lastContactAt: now },
       });
     }
 
     if (input.status === 'completed' || input.status === 'cancelled') {
-      await Notification.updateMany(
-        {
-          sourceKey: new RegExp(`^followup:(overdue|today):${followUp._id}:`),
-          isDismissed: { $ne: true },
+      await prisma.notification.updateMany({
+        where: {
+          OR: [
+            { sourceKey: { startsWith: `followup:overdue:${followUp.id}:` } },
+            { sourceKey: { startsWith: `followup:today:${followUp.id}:` } },
+          ],
+          isDismissed: false,
         },
-        { $set: { isRead: true, isDismissed: true } }
-      );
+        data: { isRead: true, isDismissed: true },
+      });
     }
 
-    await this.syncLeadNextFollowUp(String(followUp.lead));
+    await this.syncLeadNextFollowUp(followUp.leadId);
 
-    return FollowUp.findById(followUp._id)
-      .populate('lead', 'leadNumber contactName company phone stage')
-      .populate('assignedTo', 'name email');
+    return serializeFollowUp(updated);
   }
 }

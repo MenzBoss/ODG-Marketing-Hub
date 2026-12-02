@@ -1,6 +1,5 @@
 import { z } from 'zod';
-import { SmsEncoding } from '../models/SmsMessage';
-import { SMS_TEMPLATE_CATEGORIES } from '../models/SmsTemplate';
+import { SmsEncoding, SMS_TEMPLATE_CATEGORIES } from '../constants/defaults';
 
 export const SENDER_ID_REGEX = /^[A-Za-z0-9 ._-]{2,11}$/;
 

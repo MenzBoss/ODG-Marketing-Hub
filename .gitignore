@@ -4,6 +4,6 @@ build/
 .env
 .env.local
 *.log
+logs/
 coverage/
 .DS_Store
-.mongodb-data/

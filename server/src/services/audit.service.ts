@@ -1,5 +1,7 @@
 import { Request } from 'express';
-import { AuditLog, AuditAction } from '../models/AuditLog';
+import { Prisma } from '@prisma/client';
+import { prisma } from '../config/db';
+import { AuditAction } from '../constants/defaults';
 import { logger } from '../config/logger';
 
 interface CreateAuditLogInput {
@@ -19,21 +21,23 @@ interface CreateAuditLogInput {
 
 export async function logAudit(input: CreateAuditLogInput): Promise<void> {
   try {
-    const actorId = input.actorId || input.req?.user?.userId;
+    const actorId = input.actorId || input.req?.user?.userId || null;
     const actorName = input.actorName || input.req?.user?.name || 'System';
-    const actorEmail = input.actorEmail || input.req?.user?.email;
+    const actorEmail = input.actorEmail || input.req?.user?.email || null;
 
-    await AuditLog.create({
-      actor: actorId || undefined,
-      actorName,
-      actorEmail,
-      action: input.action,
-      entityType: input.entityType,
-      entityId: input.entityId,
-      description: input.description,
-      changes: input.changes,
-      ipAddress: input.req?.ip,
-      userAgent: input.req?.headers['user-agent'],
+    await prisma.auditLog.create({
+      data: {
+        actorId,
+        actorName,
+        actorEmail,
+        action: input.action,
+        entityType: input.entityType,
+        entityId: input.entityId || null,
+        description: input.description,
+        changes: input.changes ? (input.changes as Prisma.InputJsonValue) : Prisma.JsonNull,
+        ipAddress: input.req?.ip || null,
+        userAgent: input.req?.headers['user-agent'] || null,
+      },
     });
   } catch (err) {
     logger.warn('Failed to write audit log:', err);

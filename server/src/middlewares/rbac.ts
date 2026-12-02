@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
-import { UserRole } from '../models/User';
+import { UserRole } from '../constants/defaults';
 import { AppError } from '../utils/AppError';
 
 export function authorizeRoles(...allowedRoles: UserRole[]) {

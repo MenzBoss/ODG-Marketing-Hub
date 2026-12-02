@@ -1,0 +1,431 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id                   String    @id @default(cuid())
+  name                 String
+  email                String    @unique
+  phone                String?
+  passwordHash         String
+  role                 String    @default("officer")
+  isActive             Boolean   @default(true)
+  approvalStatus       String    @default("approved")
+  avatarUrl            String?
+  lastLoginAt          DateTime?
+  refreshTokenHash     String?
+  resetPasswordToken   String?
+  resetPasswordExpires DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  ownedCampaigns       Campaign[]         @relation("CampaignOwner")
+  loggedSpends         CampaignSpend[]    @relation("SpendLogger")
+  assignedLeads        Lead[]             @relation("LeadAssignee")
+  createdLeads         Lead[]             @relation("LeadCreator")
+  deletedLeads         Lead[]             @relation("LeadDeleter")
+  stageChanges         LeadStageHistory[] @relation("StageChanger")
+  activities           Activity[]         @relation("ActivityPerformer")
+  assignedFollowUps    FollowUp[]         @relation("FollowUpAssignee")
+  createdFollowUps     FollowUp[]         @relation("FollowUpCreator")
+  assignedPlannerItems PlannerItem[]      @relation("PlannerAssignee")
+  createdPlannerItems  PlannerItem[]      @relation("PlannerCreator")
+  officerTargets       Target[]           @relation("TargetOfficer")
+  updatedTargets       Target[]           @relation("TargetUpdater")
+  notifications        Notification[]
+  auditLogs            AuditLog[]
+  updatedSettings      Setting[]          @relation("SettingUpdater")
+  createdSmsTemplates  SmsTemplate[]      @relation("SmsTemplateCreator")
+  updatedSmsTemplates  SmsTemplate[]      @relation("SmsTemplateUpdater")
+  sentSmsMessages      SmsMessage[]       @relation("SmsSender")
+
+  @@index([role, isActive])
+  @@index([approvalStatus])
+  @@map("users")
+}
+
+model Channel {
+  id           String   @id @default(cuid())
+  name         String   @unique
+  code         String   @unique
+  category     String
+  status       String   @default("active")
+  color        String   @default("#FF7518")
+  icon         String   @default("Compass")
+  displayOrder Int      @default(99)
+  description  String?
+  isDefault    Boolean  @default(false)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  campaigns    Campaign[]
+  spends       CampaignSpend[]
+  leads        Lead[]
+  plannerItems PlannerItem[]
+  targets      Target[]
+
+  @@index([status, displayOrder])
+  @@index([category])
+  @@map("channels")
+}
+
+model Campaign {
+  id        String    @id @default(cuid())
+  name      String
+  channelId String
+  objective String
+  startDate DateTime
+  endDate   DateTime?
+  budget    Float     @default(0)
+  status    String    @default("active")
+  ownerId   String?
+  notes     String?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  channel      Channel         @relation(fields: [channelId], references: [id], onDelete: Restrict)
+  owner        User?           @relation("CampaignOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+  spends       CampaignSpend[]
+  leads        Lead[]
+  plannerItems PlannerItem[]
+
+  @@index([channelId, status])
+  @@index([startDate])
+  @@index([ownerId])
+  @@map("campaigns")
+}
+
+model CampaignSpend {
+  id         String   @id @default(cuid())
+  campaignId String
+  channelId  String
+  date       DateTime @default(now())
+  amount     Float
+  note       String?
+  loggedById String?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  channel  Channel  @relation(fields: [channelId], references: [id], onDelete: Restrict)
+  loggedBy User?    @relation("SpendLogger", fields: [loggedById], references: [id], onDelete: SetNull)
+
+  @@index([campaignId, date])
+  @@index([channelId, date])
+  @@index([date])
+  @@map("campaign_spends")
+}
+
+model Lead {
+  id              String    @id @default(cuid())
+  leadNumber      String    @unique
+  contactName     String
+  company         String?
+  phone           String
+  email           String?
+  location        String?
+  serviceInterest String    @default("Vehicle Tracking")
+  channelId       String
+  campaignId      String?
+  assignedToId    String?
+  estimatedValue  Float     @default(0)
+  actualValue     Float     @default(0)
+  priority        String    @default("Medium")
+  stage           String    @default("New Enquiry")
+  lossReason      String?
+  lossNote        String?
+  tags            String[]  @default([])
+  notes           String?
+  qualifiedAt     DateTime?
+  wonAt           DateTime?
+  lostAt          DateTime?
+  lastContactAt   DateTime?
+  nextFollowUpAt  DateTime?
+  isDeleted       Boolean   @default(false)
+  deletedAt       DateTime?
+  deletedById     String?
+  createdById     String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  channel      Channel            @relation(fields: [channelId], references: [id], onDelete: Restrict)
+  campaign     Campaign?          @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  assignedTo   User?              @relation("LeadAssignee", fields: [assignedToId], references: [id], onDelete: SetNull)
+  deletedBy    User?              @relation("LeadDeleter", fields: [deletedById], references: [id], onDelete: SetNull)
+  createdBy    User?              @relation("LeadCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  stageHistory LeadStageHistory[]
+  activities   Activity[]
+  followUps    FollowUp[]
+  plannerItems PlannerItem[]
+  smsMessages  SmsMessage[]
+
+  @@index([isDeleted, createdAt])
+  @@index([isDeleted, channelId, createdAt])
+  @@index([isDeleted, stage])
+  @@index([isDeleted, assignedToId, stage])
+  @@index([isDeleted, campaignId])
+  @@index([phone])
+  @@index([email])
+  @@index([serviceInterest])
+  @@map("leads")
+}
+
+model LeadStageHistory {
+  id                          String   @id @default(cuid())
+  leadId                      String
+  fromStage                   String?
+  toStage                     String
+  changedById                 String?
+  changedByName               String
+  changedAt                   DateTime @default(now())
+  durationInPreviousStageDays Float    @default(0)
+  note                        String?
+
+  lead      Lead  @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  changedBy User? @relation("StageChanger", fields: [changedById], references: [id], onDelete: SetNull)
+
+  @@index([leadId, changedAt])
+  @@map("lead_stage_history")
+}
+
+model Activity {
+  id            String   @id @default(cuid())
+  leadId        String
+  type          String
+  subject       String
+  description   String?
+  outcome       String?
+  performedAt   DateTime @default(now())
+  performedById String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  lead        Lead         @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  performedBy User?        @relation("ActivityPerformer", fields: [performedById], references: [id], onDelete: SetNull)
+  smsMessages SmsMessage[]
+
+  @@index([leadId, performedAt])
+  @@index([performedById, performedAt])
+  @@index([type])
+  @@map("activities")
+}
+
+model FollowUp {
+  id           String    @id @default(cuid())
+  leadId       String
+  assignedToId String?
+  dueDate      DateTime
+  type         String    @default("call")
+  priority     String    @default("Medium")
+  title        String
+  notes        String?
+  status       String    @default("pending")
+  completedAt  DateTime?
+  outcomeNote  String?
+  createdById  String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  lead       Lead  @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  assignedTo User? @relation("FollowUpAssignee", fields: [assignedToId], references: [id], onDelete: SetNull)
+  createdBy  User? @relation("FollowUpCreator", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([assignedToId, status, dueDate])
+  @@index([status, dueDate])
+  @@index([leadId])
+  @@map("follow_ups")
+}
+
+model PlannerItem {
+  id            String    @id @default(cuid())
+  itemType      String
+  title         String
+  description   String?
+  scheduledAt   DateTime
+  endAt         DateTime?
+  status        String    @default("planned")
+  assignedToId  String?
+  createdById   String?
+  channelId     String?
+  campaignId    String?
+  contentFormat String?
+  assetLink     String?
+  meetingType   String?
+  location      String?
+  meetingLink   String?
+  attendees     String[]  @default([])
+  leadId        String?
+  completedAt   DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  assignedTo User?     @relation("PlannerAssignee", fields: [assignedToId], references: [id], onDelete: SetNull)
+  createdBy  User?     @relation("PlannerCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  channel    Channel?  @relation(fields: [channelId], references: [id], onDelete: SetNull)
+  campaign   Campaign? @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  lead       Lead?     @relation(fields: [leadId], references: [id], onDelete: SetNull)
+
+  @@index([itemType, scheduledAt])
+  @@index([assignedToId, scheduledAt])
+  @@index([status, scheduledAt])
+  @@map("planner_items")
+}
+
+model Target {
+  id                   String   @id @default(cuid())
+  periodType           String   @default("monthly")
+  year                 Int
+  month                Int?
+  quarter              Int?
+  scope                String   @default("overall")
+  channelId            String?
+  officerId            String?
+  totalLeadsTarget     Int      @default(0)
+  qualifiedLeadsTarget Int      @default(0)
+  wonLeadsTarget       Int      @default(0)
+  revenueTarget        Float    @default(0)
+  conversionRateTarget Float    @default(0)
+  cplTarget            Float    @default(0)
+  notes                String?
+  updatedById          String?
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  channel   Channel? @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  officer   User?    @relation("TargetOfficer", fields: [officerId], references: [id], onDelete: Cascade)
+  updatedBy User?    @relation("TargetUpdater", fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@index([periodType, year, month, quarter, scope])
+  @@index([channelId])
+  @@index([officerId])
+  @@map("targets")
+}
+
+model Notification {
+  id          String   @id @default(cuid())
+  recipientId String
+  type        String   @default("system")
+  title       String
+  message     String
+  link        String?
+  sourceKey   String?
+  isRead      Boolean  @default(false)
+  isDismissed Boolean  @default(false)
+  createdAt   DateTime @default(now())
+
+  recipient User @relation(fields: [recipientId], references: [id], onDelete: Cascade)
+
+  @@unique([recipientId, sourceKey])
+  @@index([recipientId, isRead, createdAt])
+  @@index([recipientId, isDismissed])
+  @@map("notifications")
+}
+
+model AuditLog {
+  id          String   @id @default(cuid())
+  actorId     String?
+  actorName   String
+  actorEmail  String?
+  action      String
+  entityType  String
+  entityId    String?
+  description String
+  changes     Json?
+  ipAddress   String?
+  userAgent   String?
+  createdAt   DateTime @default(now())
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([entityType, entityId])
+  @@index([actorId, createdAt])
+  @@index([action])
+  @@map("audit_logs")
+}
+
+model Setting {
+  id                 String   @id @default(cuid())
+  key                String   @unique @default("global")
+  companyName        String   @default("ODG Solutions & Tracking Hub")
+  companyTagline     String   @default("GPS Vehicle Tracking & Enterprise IT Support Services")
+  currencyCode       String   @default("GHS")
+  currencySymbol     String   @default("₵")
+  timezone           String   @default("UTC")
+  staleLeadDays      Int      @default(7)
+  smsSenderId        String   @default("ODGHub")
+  smsTemplatesSeeded Boolean  @default(false)
+  pipelineStages     Json
+  serviceTypes       String[] @default([])
+  lossReasons        String[] @default([])
+  reportPresets      Json     @default("[]")
+  updatedById        String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  updatedBy User? @relation("SettingUpdater", fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@map("settings")
+}
+
+model SmsTemplate {
+  id          String   @id @default(cuid())
+  name        String
+  category    String   @default("General")
+  body        String
+  isDefault   Boolean  @default(false)
+  createdById String?
+  updatedById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  createdBy User? @relation("SmsTemplateCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedBy User? @relation("SmsTemplateUpdater", fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([category])
+  @@map("sms_templates")
+}
+
+model SmsMessage {
+  id                        String   @id @default(cuid())
+  leadId                    String?
+  recipientName             String
+  recipientPhone            String
+  msisdn                    String
+  senderId                  String
+  content                   String
+  segments                  Int      @default(1)
+  encoding                  String   @default("GSM-7")
+  sendType                  String   @default("single")
+  batchId                   String?
+  provider                  String   @default("hubtel")
+  mode                      String
+  status                    String
+  providerMessageId         String?
+  providerStatus            Int?
+  providerStatusDescription String?
+  providerRate              Float?
+  networkId                 String?
+  sentById                  String?
+  activityId                String?
+  createdAt                 DateTime @default(now())
+  updatedAt                 DateTime @updatedAt
+
+  lead     Lead?     @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  sentBy   User?     @relation("SmsSender", fields: [sentById], references: [id], onDelete: SetNull)
+  activity Activity? @relation(fields: [activityId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([leadId, createdAt])
+  @@index([sentById, createdAt])
+  @@index([msisdn])
+  @@index([batchId])
+  @@index([status])
+  @@map("sms_messages")
+}

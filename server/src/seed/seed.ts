@@ -1,29 +1,19 @@
 import bcrypt from 'bcryptjs';
-import { connectDatabase, disconnectDatabase } from '../config/db';
-import { User } from '../models/User';
+import { Prisma } from '@prisma/client';
+import { connectDatabase, disconnectDatabase, prisma } from '../config/db';
 import {
-  Setting,
+  DEFAULT_CHANNELS,
+  DEFAULT_LOSS_REASONS,
   DEFAULT_PIPELINE_STAGES,
   DEFAULT_SERVICE_TYPES,
-  DEFAULT_LOSS_REASONS,
-} from '../models/Setting';
-import { Channel, DEFAULT_CHANNELS } from '../models/Channel';
-import { Campaign } from '../models/Campaign';
-import { CampaignSpend } from '../models/CampaignSpend';
-import { Lead } from '../models/Lead';
-import { Activity } from '../models/Activity';
-import { FollowUp } from '../models/FollowUp';
-import { Target } from '../models/Target';
-import { PlannerItem } from '../models/PlannerItem';
-import { Notification } from '../models/Notification';
-import { AuditLog } from '../models/AuditLog';
+} from '../constants/defaults';
 import { env } from '../config/env';
 import { logger } from '../config/logger';
 
 const FIRST_NAMES = [
   'Kwame', 'Ama', 'Kofi', 'Abena', 'Yaw', 'Akosua', 'Kojo', 'Adwoa', 'Kwabena', 'Yaa',
   'Samuel', 'Grace', 'Ibrahim', 'Evelyn', 'Bernard', 'Linda', 'Richard', 'Patricia', 'Daniel', 'Priscilla',
-  'Emmanuel', 'Beatrice', 'Joseph', 'Victoria', 'Michael', 'cynthia', 'David', 'Gifty', 'Isaac', 'comfort',
+  'Emmanuel', 'Beatrice', 'Joseph', 'Victoria', 'Michael', 'Cynthia', 'David', 'Gifty', 'Isaac', 'Comfort',
 ];
 
 const LAST_NAMES = [
@@ -46,6 +36,24 @@ const LOCATIONS = [
   'Kumasi', 'Takoradi', 'Tamale', 'Cape Coast', 'Sunyani', 'Koforidua', 'Tarkwa', 'Ho',
 ];
 
+const SERVICES = [
+  'Vehicle Tracking',
+  'Fleet Management',
+  'IT Support',
+  'Networking',
+  'Software/Other',
+];
+
+const STAGES_WEIGHTED = [
+  'New Enquiry', 'New Enquiry',
+  'Contacted', 'Contacted',
+  'Proposal / Negotiation', 'Proposal / Negotiation', 'Proposal / Negotiation',
+  'Won (Converted)', 'Won (Converted)',
+  'Lost',
+];
+
+const LOSS_REASONS = ['Price', 'Competitor', 'No Response', 'Not Ready', 'Other'];
+
 export async function seedFullDemoData(resetExisting = false): Promise<{
   users: number;
   channels: number;
@@ -56,742 +64,325 @@ export async function seedFullDemoData(resetExisting = false): Promise<{
   targets: number;
 }> {
   if (resetExisting) {
-    await Promise.all([
-      Lead.deleteMany({}),
-      Activity.deleteMany({}),
-      FollowUp.deleteMany({}),
-      CampaignSpend.deleteMany({}),
-      Campaign.deleteMany({}),
-      Target.deleteMany({}),
-      PlannerItem.deleteMany({}),
-      Notification.deleteMany({}),
-      AuditLog.deleteMany({}),
+    await prisma.$transaction([
+      prisma.smsMessage.deleteMany(),
+      prisma.activity.deleteMany(),
+      prisma.followUp.deleteMany(),
+      prisma.leadStageHistory.deleteMany(),
+      prisma.plannerItem.deleteMany(),
+      prisma.lead.deleteMany(),
+      prisma.campaignSpend.deleteMany(),
+      prisma.campaign.deleteMany(),
+      prisma.target.deleteMany(),
+      prisma.notification.deleteMany(),
+      prisma.auditLog.deleteMany(),
     ]);
   }
 
   // 1. Settings
-  await Setting.findOneAndUpdate(
-    { key: 'global' },
-    {
-      $setOnInsert: {
-        key: 'global',
-        companyName: 'ODG Solutions & Tracking Hub',
-        companyTagline: 'GPS Vehicle Tracking & Enterprise IT Support Services',
-        currencyCode: env.DEFAULT_CURRENCY_CODE,
-        currencySymbol: env.DEFAULT_CURRENCY_SYMBOL,
-        timezone: env.DEFAULT_TIMEZONE,
-        staleLeadDays: 7,
-        pipelineStages: DEFAULT_PIPELINE_STAGES,
-        serviceTypes: DEFAULT_SERVICE_TYPES,
-        lossReasons: DEFAULT_LOSS_REASONS,
-      },
+  await prisma.setting.upsert({
+    where: { key: 'global' },
+    create: {
+      key: 'global',
+      companyName: 'ODG Solutions & Tracking Hub',
+      companyTagline: 'GPS Vehicle Tracking & Enterprise IT Support Services',
+      currencyCode: env.DEFAULT_CURRENCY_CODE,
+      currencySymbol: env.DEFAULT_CURRENCY_SYMBOL,
+      timezone: env.DEFAULT_TIMEZONE,
+      staleLeadDays: 7,
+      smsSenderId: env.HUBTEL_SENDER_ID || 'ODGHub',
+      pipelineStages: DEFAULT_PIPELINE_STAGES as unknown as Prisma.InputJsonValue,
+      serviceTypes: DEFAULT_SERVICE_TYPES,
+      lossReasons: DEFAULT_LOSS_REASONS,
+      reportPresets: [] as unknown as Prisma.InputJsonValue,
     },
-    { upsert: true, new: true }
-  );
+    update: {},
+  });
 
   // 2. Users (Admin, Manager, 3 Officers)
-  await User.deleteOne({ email: 'executive@odgmarketing.com' });
-  let users = await User.find().lean();
+  await prisma.user.deleteMany({ where: { email: 'executive@odgmarketing.com' } });
+  let users = await prisma.user.findMany();
   if (users.length < 5) {
-    await User.deleteMany({});
     const passwordHash = await bcrypt.hash('Password123!', 12);
-    await User.insertMany([
-      {
-        name: 'Kwame Mensah (Admin)',
-        email: 'admin@odgmarketing.com',
-        phone: '+233 24 000 0001',
-        passwordHash,
-        role: 'admin',
-        isActive: true,
-      },
-      {
-        name: 'Ama Osei (Marketing Manager)',
-        email: 'manager@odgmarketing.com',
-        phone: '+233 24 000 0002',
-        passwordHash,
-        role: 'manager',
-        isActive: true,
-      },
-      {
-        name: 'Kofi Boateng (Marketing Officer)',
-        email: 'kofi@odgmarketing.com',
-        phone: '+233 24 000 0003',
-        passwordHash,
-        role: 'officer',
-        isActive: true,
-      },
-      {
-        name: 'Abena Asante (Marketing Officer)',
-        email: 'abena@odgmarketing.com',
-        phone: '+233 24 000 0004',
-        passwordHash,
-        role: 'officer',
-        isActive: true,
-      },
-      {
-        name: 'Kwesi Appiah (Marketing Officer)',
-        email: 'kwesi@odgmarketing.com',
-        phone: '+233 24 000 0006',
-        passwordHash,
-        role: 'officer',
-        isActive: true,
-      },
-    ]);
-    users = await User.find().lean();
+    const desiredUsers = [
+      { name: 'Kwame Mensah (Admin)', email: 'admin@odgmarketing.com', phone: '0240000001', role: 'admin' },
+      { name: 'Ama Osei (Marketing Manager)', email: 'manager@odgmarketing.com', phone: '0240000002', role: 'manager' },
+      { name: 'Kofi Boateng (Marketing Officer)', email: 'kofi@odgmarketing.com', phone: '0240000003', role: 'officer' },
+      { name: 'Abena Asante (Marketing Officer)', email: 'abena@odgmarketing.com', phone: '0240000004', role: 'officer' },
+      { name: 'Kwesi Appiah (Marketing Officer)', email: 'kwesi@odgmarketing.com', phone: '0240000006', role: 'officer' },
+    ];
+    for (const u of desiredUsers) {
+      await prisma.user.upsert({
+        where: { email: u.email },
+        create: {
+          ...u,
+          passwordHash,
+          isActive: true,
+          approvalStatus: 'approved',
+        },
+        update: {},
+      });
+    }
+    users = await prisma.user.findMany();
   }
 
   const manager = users.find((u) => u.role === 'manager') || users[0];
   const officers = users.filter((u) => u.role === 'officer');
+  const activeOfficers = officers.length > 0 ? officers : [manager];
 
   // 3. Channels (17 Default Channels)
-  let channels = await Channel.find().lean();
+  let channels = await prisma.channel.findMany();
   if (channels.length < 17) {
     for (const ch of DEFAULT_CHANNELS) {
-      await Channel.findOneAndUpdate(
-        { code: ch.code },
-        { $setOnInsert: { ...ch, status: 'active', isDefault: true } },
-        { upsert: true }
-      );
+      await prisma.channel.upsert({
+        where: { code: ch.code },
+        create: {
+          ...ch,
+          status: 'active',
+          isDefault: true,
+        },
+        update: {},
+      });
     }
-    channels = await Channel.find().lean();
+    channels = await prisma.channel.findMany();
   }
-  const channelByCode = new Map(channels.map((c) => [c.code, c]));
 
-  // 4. Campaigns & 6-Month Spend Entries
-  let campaigns = await Campaign.find().lean();
+  const byCode = new Map(channels.map((c) => [c.code, c]));
   const now = new Date();
   const daysAgo = (d: number) => new Date(now.getTime() - d * 24 * 60 * 60 * 1000);
   const daysAhead = (d: number) => new Date(now.getTime() + d * 24 * 60 * 60 * 1000);
 
-  if (campaigns.length < 6) {
-    await Campaign.deleteMany({});
-    await CampaignSpend.deleteMany({});
+  // 4. Campaigns (10 campaigns across channels)
+  const campaignSpecs = [
+    { name: 'Commercial Fleet GPS Q3/Q4 Push', code: 'facebook', budget: 4200, status: 'active', start: 150, end: -20 },
+    { name: 'Instagram Reels — Car Anti-Theft Cut-Off', code: 'instagram', budget: 2400, status: 'active', start: 120, end: -10 },
+    { name: 'TikTok Fleet Fuel Theft Demos', code: 'tiktok', budget: 1900, status: 'active', start: 95, end: -15 },
+    { name: 'WhatsApp Business Broadcast Offers', code: 'whatsapp', budget: 900, status: 'active', start: 140, end: -30 },
+    { name: 'LinkedIn Corporate IT Retainers', code: 'linkedin', budget: 3500, status: 'active', start: 130, end: -25 },
+    { name: 'Google Search — GPS Tracker & IT Support', code: 'google_seo', budget: 5400, status: 'active', start: 170, end: -30 },
+    { name: 'Website Quote Landing Page CRO', code: 'website_form', budget: 1400, status: 'active', start: 160, end: -20 },
+    { name: 'Accra DriveTime Radio Spots', code: 'radio_tv', budget: 2800, status: 'completed', start: 140, end: 20 },
+    { name: 'Industrial Area Flyers & Billboards', code: 'flyers_billboards', budget: 2200, status: 'completed', start: 110, end: 15 },
+    { name: 'West Africa Auto & Fleet Expo', code: 'events', budget: 3100, status: 'completed', start: 85, end: 75 },
+  ];
 
-    const fb = channelByCode.get('facebook')!;
-    const ig = channelByCode.get('instagram')!;
-    const google = channelByCode.get('google_seo')!;
-    const wa = channelByCode.get('whatsapp')!;
-    const li = channelByCode.get('linkedin')!;
-    const radio = channelByCode.get('radio_tv')!;
-    const events = channelByCode.get('events')!;
-    const flyers = channelByCode.get('flyers_billboards')!;
-
-    const createdCampaigns = await Campaign.insertMany([
-      {
-        name: 'Commercial Fleet GPS & Fuel Telemetry Promo',
-        channel: fb._id,
-        objective: 'Generate 90+ commercial fleet enquiries from haulage & logistics SMEs',
-        startDate: daysAgo(150),
-        endDate: daysAhead(30),
-        budget: 4500,
-        status: 'active',
-        owner: manager._id,
-        notes: 'Facebook & Messenger Lead Ads targeting transport owners.',
-      },
-      {
-        name: 'Google Search High-Intent GPS & IT Support',
-        channel: google._id,
-        objective: 'Capture top-of-page search demand for car trackers and managed IT SLAs',
-        startDate: daysAgo(170),
-        budget: 5800,
-        status: 'active',
-        owner: manager._id,
-        notes: 'High-ROI search campaign for commercial fleet & corporate IT keywords.',
-      },
-      {
-        name: 'LinkedIn B2B Managed IT & Networking Outreach',
-        channel: li._id,
-        objective: 'Acquire 15 corporate annual IT support & structured cabling contracts',
-        startDate: daysAgo(120),
-        budget: 3400,
-        status: 'active',
-        owner: officers[0]._id,
-        notes: 'Sponsored InMail targeting COOs and IT managers.',
-      },
-      {
-        name: 'Instagram Reels — Smart Car Anti-Theft Cut-Off',
-        channel: ig._id,
-        objective: 'Drive personal & ride-hailing vehicle owner enquiries via video demos',
-        startDate: daysAgo(110),
-        budget: 2200,
-        status: 'active',
-        owner: officers[1]._id,
-        notes: 'Short demo reels showing smartphone engine cut-off.',
-      },
-      {
-        name: 'WhatsApp Broadcast — Existing Customer Fleet Upgrade',
-        channel: wa._id,
-        objective: 'Upsell dashcams & fuel sensors to existing vehicle tracking contacts',
-        startDate: daysAgo(90),
-        budget: 800,
-        status: 'active',
-        owner: officers[0]._id,
-        notes: 'Direct WhatsApp Business catalog & broadcast campaign.',
-      },
-      {
-        name: 'Morning DriveTime Radio Jingle',
-        channel: radio._id,
-        objective: 'Mass awareness for vehicle recovery & GPS tracking',
-        startDate: daysAgo(140),
-        endDate: daysAgo(20),
-        budget: 2600,
-        status: 'completed',
-        owner: manager._id,
-      },
-      {
-        name: 'West Africa Transport & Logistics Expo Booth',
-        channel: events._id,
-        objective: 'Live fleet dashboard demonstrations at annual trade exhibition',
-        startDate: daysAgo(75),
-        endDate: daysAgo(68),
-        budget: 3000,
-        status: 'completed',
-        owner: manager._id,
-      },
-      {
-        name: 'Tema Motorway Billboard & Flyer Drive',
-        channel: flyers._id,
-        objective: 'Target heavy-duty truck corridors entering Tema Port',
-        startDate: daysAgo(100),
-        budget: 1900,
-        status: 'active',
-        owner: officers[1]._id,
-      },
-    ]);
-
-    campaigns = await Campaign.find().lean();
-
-    // Log 24 dated spend entries across the last 6 months
-    const spendDocs: any[] = [];
-    for (let m = 5; m >= 0; m--) {
-      const spendDate = new Date(now.getFullYear(), now.getMonth() - m, 12, 10, 0, 0);
-      spendDocs.push(
-        {
-          campaign: createdCampaigns[0]._id,
-          channel: fb._id,
-          date: spendDate,
-          amount: 550 + (5 - m) * 40,
-          note: `Meta Lead Ads monthly billing (Month -${m})`,
-          loggedBy: manager._id,
+  const createdCampaigns = await prisma.$transaction(
+    campaignSpecs.map((spec, idx) => {
+      const ch = byCode.get(spec.code) || channels[0];
+      return prisma.campaign.create({
+        data: {
+          name: spec.name,
+          channelId: ch.id,
+          objective: `Drive qualified GPS & IT Support leads via ${ch.name}`,
+          startDate: daysAgo(spec.start),
+          endDate: spec.end < 0 ? daysAhead(Math.abs(spec.end)) : daysAgo(spec.end),
+          budget: spec.budget,
+          status: spec.status,
+          ownerId: idx % 2 === 0 ? manager.id : activeOfficers[idx % activeOfficers.length].id,
+          notes: `6-month growth campaign on ${ch.name}.`,
         },
-        {
-          campaign: createdCampaigns[1]._id,
-          channel: google._id,
-          date: spendDate,
-          amount: 720 + (5 - m) * 55,
-          note: `Google Search Ads invoice (Month -${m})`,
-          loggedBy: manager._id,
-        },
-        {
-          campaign: createdCampaigns[2]._id,
-          channel: li._id,
-          date: spendDate,
-          amount: 420 + (5 - m) * 25,
-          note: `LinkedIn Sponsored Ads (Month -${m})`,
-          loggedBy: officers[0]._id,
-        },
-        {
-          campaign: createdCampaigns[3]._id,
-          channel: ig._id,
-          date: spendDate,
-          amount: 280 + (5 - m) * 20,
-          note: `Instagram Reels boost (Month -${m})`,
-          loggedBy: officers[1]._id,
-        }
-      );
-    }
-    await CampaignSpend.insertMany(spendDocs);
+      });
+    })
+  );
+
+  // Spend logs across 6 months
+  const spendRows: Prisma.CampaignSpendCreateManyInput[] = [];
+  for (let m = 0; m < 6; m++) {
+    createdCampaigns.forEach((camp, idx) => {
+      const amount = Math.round((camp.budget / 6) * (0.75 + ((idx + m) % 4) * 0.1));
+      spendRows.push({
+        campaignId: camp.id,
+        channelId: camp.channelId,
+        date: daysAgo(m * 28 + 5 + (idx % 7)),
+        amount,
+        note: `Monthly ad spend cycle ${6 - m}`,
+        loggedById: manager.id,
+      });
+    });
   }
+  await prisma.campaignSpend.createMany({ data: spendRows });
 
-  // 5. Generate ~300 Realistic Leads Across 6 Months (showing MoM marketing improvement!)
-  const existingLeadCount = await Lead.countDocuments();
-  if (existingLeadCount < 50) {
-    await Lead.deleteMany({});
-    await Activity.deleteMany({});
-    await FollowUp.deleteMany({});
+  // 5. Generate 300 realistic leads across 6 months
+  const totalLeadsToSeed = 300;
+  const leadRows: Prisma.LeadCreateManyInput[] = [];
+  const stageHistoryRows: Prisma.LeadStageHistoryCreateManyInput[] = [];
+  const activityRows: Prisma.ActivityCreateManyInput[] = [];
+  const followUpRows: Prisma.FollowUpCreateManyInput[] = [];
 
-    // Weighted channels so top digital/social/referral channels stand out realistically
-    const weightedChannelCodes = [
-      'google_seo', 'google_seo', 'google_seo',
-      'facebook', 'facebook', 'facebook',
-      'whatsapp', 'whatsapp', 'whatsapp',
-      'referral', 'referral',
-      'linkedin', 'linkedin',
-      'instagram', 'instagram',
-      'website_form', 'website_form',
-      'phone_inbound', 'phone_inbound',
-      'tiktok',
-      'youtube',
-      'cold_call',
-      'walk_in',
-      'flyers_billboards',
-      'radio_tv',
-      'events',
-      'twitter',
-      'other',
-    ];
+  for (let i = 0; i < totalLeadsToSeed; i++) {
+    const first = FIRST_NAMES[i % FIRST_NAMES.length];
+    const last = LAST_NAMES[(i * 3) % LAST_NAMES.length];
+    const company = i % 4 === 0 ? '' : COMPANIES[i % COMPANIES.length];
+    const ch = channels[i % channels.length];
+    const matchingCamp = createdCampaigns.find((c) => c.channelId === ch.id);
+    const officer = activeOfficers[i % activeOfficers.length];
+    const service = SERVICES[i % SERVICES.length];
+    const stage = STAGES_WEIGHTED[i % STAGES_WEIGHTED.length];
+    const priority = i % 5 === 0 ? 'High' : i % 3 === 0 ? 'Low' : 'Medium';
 
-    // Monthly lead counts over 6 months (total = 300 leads, growing MoM: 36 -> 42 -> 48 -> 52 -> 58 -> 64)
-    const monthlyCounts = [
-      { monthsBack: 5, count: 36, winRate: 0.19, qualRate: 0.52 },
-      { monthsBack: 4, count: 42, winRate: 0.21, qualRate: 0.56 },
-      { monthsBack: 3, count: 48, winRate: 0.25, qualRate: 0.60 },
-      { monthsBack: 2, count: 52, winRate: 0.27, qualRate: 0.63 },
-      { monthsBack: 1, count: 58, winRate: 0.31, qualRate: 0.67 },
-      { monthsBack: 0, count: 64, winRate: 0.34, qualRate: 0.72 },
-    ];
+    const ageDays = Math.floor((i / totalLeadsToSeed) * 175) + 1;
+    const createdAt = daysAgo(ageDays);
+    const estimatedValue =
+      service === 'Fleet Management'
+        ? 3000 + (i % 6) * 850
+        : service === 'IT Support'
+          ? 2400 + (i % 5) * 900
+          : service === 'Networking'
+            ? 2000 + (i % 4) * 700
+            : 450 + (i % 7) * 280;
 
-    const leadsToInsert: any[] = [];
-    let seq = 1001;
+    const isQualified = stage === 'Proposal / Negotiation' || stage === 'Won (Converted)';
+    const isWon = stage === 'Won (Converted)';
+    const isLost = stage === 'Lost';
 
-    for (const bucket of monthlyCounts) {
-      const mDate = new Date(now.getFullYear(), now.getMonth() - bucket.monthsBack, 1);
-      const year = mDate.getFullYear();
-      const month = mDate.getMonth();
-      const maxDay =
-        bucket.monthsBack === 0
-          ? Math.max(1, now.getDate())
-          : new Date(year, month + 1, 0).getDate();
+    const qualifiedAt = isQualified ? new Date(createdAt.getTime() + 2 * 86400000) : null;
+    const wonAt = isWon ? new Date(createdAt.getTime() + (4 + (i % 10)) * 86400000) : null;
+    const lostAt = isLost ? new Date(createdAt.getTime() + (3 + (i % 9)) * 86400000) : null;
 
-      for (let i = 0; i < bucket.count; i++) {
-        const idx = seq - 1001;
-        const firstName = FIRST_NAMES[idx % FIRST_NAMES.length];
-        const lastName = LAST_NAMES[(idx * 3) % LAST_NAMES.length];
-        const contactName = `${firstName} ${lastName}`;
-        const hasCompany = idx % 4 !== 0;
-        const company = hasCompany ? COMPANIES[idx % COMPANIES.length] : undefined;
-        const location = LOCATIONS[idx % LOCATIONS.length];
-        const serviceInterest =
-          DEFAULT_SERVICE_TYPES[idx % DEFAULT_SERVICE_TYPES.length];
+    const leadId = `cseedlead${String(i + 1).padStart(15, '0')}`;
+    const phonePrefix = ['024', '050', '020', '055', '027'][i % 5];
+    const phone = `${phonePrefix}${String(1000000 + i * 317).slice(0, 7)}`;
 
-        const chCode = weightedChannelCodes[idx % weightedChannelCodes.length];
-        const channelDoc = channelByCode.get(chCode) || channels[0];
-
-        const matchingCampaign = campaigns.find(
-          (c) => String(c.channel) === String(channelDoc._id)
-        );
-        const officer = officers[idx % officers.length];
-
-        const day = 1 + (i % maxDay);
-        const createdAt = new Date(year, month, day, 9 + (i % 8), (i * 7) % 60, 0);
-
-        // Realistic deal values by service line
-        const baseValues: Record<string, number> = {
-          'Fleet Management': 3800,
-          'IT Support': 4500,
-          Networking: 3200,
-          'Vehicle Tracking': 950,
-          'Software/Other': 2800,
-        };
-        const estimatedValue =
-          (baseValues[serviceInterest] || 1500) + ((idx * 130) % 2400);
-
-        // Determine pipeline stage based on month's winRate & qualRate
-        const ratio = (i + 0.5) / bucket.count;
-        let stage = 'New Enquiry';
-        if (ratio < bucket.winRate) {
-          stage = 'Won (Converted)';
-        } else if (ratio < bucket.qualRate) {
-          stage = 'Proposal / Negotiation';
-        } else if (ratio < bucket.qualRate + 0.14) {
-          stage = 'Contacted';
-        } else if (ratio < 0.90) {
-          stage = 'Lost';
-        } else {
-          stage = 'New Enquiry';
-        }
-
-        const isQualified = ['Proposal / Negotiation', 'Won (Converted)'].includes(stage);
-        const isWon = stage === 'Won (Converted)';
-        const isLost = stage === 'Lost';
-
-        const cycleDays = 4 + (idx % 14);
-        const qualifiedAt = isQualified
-          ? new Date(Math.min(now.getTime(), createdAt.getTime() + 2 * 86400000))
-          : null;
-        const wonAt = isWon
-          ? new Date(Math.min(now.getTime(), createdAt.getTime() + cycleDays * 86400000))
-          : null;
-        const lostAt = isLost
-          ? new Date(Math.min(now.getTime(), createdAt.getTime() + 6 * 86400000))
-          : null;
-
-        const lossReason = isLost
-          ? DEFAULT_LOSS_REASONS[idx % DEFAULT_LOSS_REASONS.length]
-          : null;
-
-        const stageHistory: any[] = [
-          {
-            fromStage: null,
-            toStage: 'New Enquiry',
-            changedBy: officer._id,
-            changedByName: officer.name,
-            changedAt: createdAt,
-            durationInPreviousStageDays: 0,
-            note: `Inbound enquiry via ${channelDoc.name}`,
-          },
-        ];
-
-        if (isQualified && qualifiedAt) {
-          stageHistory.push({
-            fromStage: 'New Enquiry',
-            toStage: 'Proposal / Negotiation',
-            changedBy: officer._id,
-            changedByName: officer.name,
-            changedAt: qualifiedAt,
-            durationInPreviousStageDays: 2,
-            note: `Validated ${serviceInterest} requirements`,
-          });
-        }
-
-        if (isWon && wonAt) {
-          stageHistory.push({
-            fromStage: 'Proposal / Negotiation',
-            toStage: 'Won (Converted)',
-            changedBy: officer._id,
-            changedByName: officer.name,
-            changedAt: wonAt,
-            durationInPreviousStageDays: Math.max(1, cycleDays - 2),
-            note: 'Contract signed and payment received',
-          });
-        } else if (isLost && lostAt) {
-          stageHistory.push({
-            fromStage: 'New Enquiry',
-            toStage: 'Lost',
-            changedBy: officer._id,
-            changedByName: officer.name,
-            changedAt: lostAt,
-            durationInPreviousStageDays: 6,
-            note: `Marked lost (${lossReason})`,
-          });
-        }
-
-        const phoneSuffix = String(1000000 + idx * 17).slice(-7);
-        const phone = `+233 24 ${phoneSuffix.slice(0, 3)} ${phoneSuffix.slice(3)}`;
-        const email = `${firstName.toLowerCase()}.${lastName.toLowerCase()}${idx}@${
-          company
-            ? company.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12)
-            : 'gmail'
-        }.com`;
-
-        leadsToInsert.push({
-          leadNumber: `ODG-${String(seq++).padStart(4, '0')}`,
-          contactName,
-          company,
-          phone,
-          email,
-          location,
-          serviceInterest,
-          channel: channelDoc._id,
-          campaign: matchingCampaign ? matchingCampaign._id : null,
-          assignedTo: officer._id,
-          estimatedValue,
-          actualValue: isWon ? estimatedValue : 0,
-          priority: idx % 3 === 0 ? 'High' : idx % 2 === 0 ? 'Medium' : 'Low',
-          stage,
-          lossReason,
-          lossNote: isLost ? `Lost due to ${lossReason?.toLowerCase()} comparison` : null,
-          tags: [serviceInterest.split(' ')[0], channelDoc.code],
-          notes: `${serviceInterest} enquiry from ${location} via ${channelDoc.name}.`,
-          stageHistory,
-          qualifiedAt,
-          wonAt,
-          lostAt,
-          lastContactAt: wonAt || qualifiedAt || createdAt,
-          createdBy: officer._id,
-          createdAt,
-          updatedAt: wonAt || lostAt || qualifiedAt || createdAt,
-        });
-      }
-    }
-
-    const insertedLeads = await Lead.insertMany(leadsToInsert);
-
-    // Seed Activities for the most recent 60 leads
-    const recentLeads = insertedLeads.slice(-60);
-    const activityTypes = [
-      'call',
-      'whatsapp',
-      'demo',
-      'quotation_sent',
-      'meeting',
-      'site_visit',
-      'email',
-    ] as const;
-
-    const activitiesToInsert = recentLeads.map((l, idx) => ({
-      lead: l._id,
-      type: activityTypes[idx % activityTypes.length],
-      subject: `${activityTypes[idx % activityTypes.length].toUpperCase()}: Discussed ${
-        l.serviceInterest
-      } package with ${l.contactName}`,
-      description: `walked through GPS tracking portal and IT SLA pricing options.`,
-      outcome:
-        l.stage === 'Won (Converted)'
-          ? 'Deal closed and installation scheduled'
-          : 'Client reviewing proposal with management',
-      performedAt: l.lastContactAt || l.createdAt,
-      performedBy: l.assignedTo || officers[0]._id,
-    }));
-
-    await Activity.insertMany(activitiesToInsert);
-
-    // Seed Follow-ups (Overdue, Due Today, Upcoming, Completed)
-    const activeRecent = insertedLeads
-      .filter((l) => !['Won (Converted)', 'Lost'].includes(l.stage))
-      .slice(-16);
-
-    const followUpsToInsert = activeRecent.map((l, idx) => {
-      const dueDate =
-        idx < 4
-          ? daysAgo(1 + (idx % 3)) // Overdue
-          : idx < 9
-          ? now // Due Today
-          : daysAhead(1 + (idx % 5)); // Upcoming
-
-      return {
-        lead: l._id,
-        assignedTo: l.assignedTo || officers[0]._id,
-        dueDate,
-        type: idx % 2 === 0 ? 'call' : 'whatsapp',
-        priority: idx < 6 ? 'High' : 'Medium',
-        title: `Follow up with ${l.contactName} on ${l.serviceInterest} quote`,
-        notes: `Confirm fleet size and installation date in ${l.location}.`,
-        status: idx >= 13 ? 'completed' : 'pending',
-        completedAt: idx >= 13 ? now : null,
-        createdBy: l.assignedTo || officers[0]._id,
-      };
+    leadRows.push({
+      id: leadId,
+      leadNumber: `ODG-${String(2001 + i).padStart(4, '0')}`,
+      contactName: `${first} ${last}`,
+      company: company || null,
+      phone,
+      email: `${first.toLowerCase()}.${last.toLowerCase()}${i}@example.com`,
+      location: LOCATIONS[i % LOCATIONS.length],
+      serviceInterest: service,
+      channelId: ch.id,
+      campaignId: matchingCamp ? matchingCamp.id : null,
+      assignedToId: officer.id,
+      estimatedValue,
+      actualValue: isWon ? estimatedValue : 0,
+      priority,
+      stage,
+      lossReason: isLost ? LOSS_REASONS[i % LOSS_REASONS.length] : null,
+      lossNote: isLost ? 'Selected alternative offer during review.' : null,
+      tags: [service.replace(/\s+/g, '-')],
+      notes: `Demo enquiry for ${service} via ${ch.name}.`,
+      qualifiedAt,
+      wonAt,
+      lostAt,
+      lastContactAt: new Date(createdAt.getTime() + 86400000),
+      createdById: officer.id,
+      createdAt,
+      updatedAt: wonAt || lostAt || qualifiedAt || createdAt,
     });
 
-    await FollowUp.insertMany(followUpsToInsert);
+    stageHistoryRows.push({
+      leadId,
+      fromStage: null,
+      toStage: 'New Enquiry',
+      changedById: officer.id,
+      changedByName: officer.name,
+      changedAt: createdAt,
+      durationInPreviousStageDays: 0,
+      note: 'Lead captured',
+    });
+
+    if (stage !== 'New Enquiry') {
+      stageHistoryRows.push({
+        leadId,
+        fromStage: 'New Enquiry',
+        toStage: stage,
+        changedById: officer.id,
+        changedByName: officer.name,
+        changedAt: wonAt || lostAt || qualifiedAt || new Date(createdAt.getTime() + 86400000),
+        durationInPreviousStageDays: 2,
+        note: `Moved to ${stage}`,
+      });
+    }
+
+    if (i < 120) {
+      activityRows.push({
+        leadId,
+        type: i % 3 === 0 ? 'call' : i % 3 === 1 ? 'whatsapp' : 'demo',
+        subject: `${service} consultation with ${first} ${last}`,
+        outcome: isWon ? 'Approved quotation' : 'Scheduled next step',
+        performedAt: new Date(createdAt.getTime() + 86400000),
+        performedById: officer.id,
+      });
+    }
+
+    if (i < 30 && !isWon && !isLost) {
+      followUpRows.push({
+        leadId,
+        assignedToId: officer.id,
+        dueDate: i % 3 === 0 ? daysAgo(1) : i % 3 === 1 ? now : daysAhead(2 + (i % 5)),
+        type: i % 2 === 0 ? 'call' : 'whatsapp',
+        priority,
+        title: `Follow up with ${first} ${last} on ${service}`,
+        status: 'pending',
+        createdById: officer.id,
+      });
+    }
   }
+
+  await prisma.lead.createMany({ data: leadRows });
+  await prisma.leadStageHistory.createMany({ data: stageHistoryRows });
+  await prisma.activity.createMany({ data: activityRows });
+  await prisma.followUp.createMany({ data: followUpRows });
 
   // 6. Targets
-  const targetCount = await Target.countDocuments();
-  if (targetCount === 0) {
-    const curYear = now.getFullYear();
-    const curMonth = now.getMonth() + 1;
-    const curQuarter = Math.floor(now.getMonth() / 3) + 1;
-    const fb = channelByCode.get('facebook') || channels[0];
-    const google = channelByCode.get('google_seo') || channels[1];
-
-    const targets: any[] = [
-      {
-        periodType: 'monthly',
-        year: curYear,
-        month: curMonth,
-        quarter: null,
-        scope: 'overall',
-        channel: null,
-        officer: null,
-        totalLeadsTarget: 65,
-        qualifiedLeadsTarget: 42,
-        wonLeadsTarget: 20,
-        revenueTarget: 55000,
-        conversionRateTarget: 30,
-        cplTarget: 45,
-        notes: 'Company-wide monthly GPS & IT Support acquisition target',
-        updatedBy: manager._id,
-      },
-      {
-        periodType: 'quarterly',
-        year: curYear,
-        month: null,
-        quarter: curQuarter,
-        scope: 'overall',
-        channel: null,
-        officer: null,
-        totalLeadsTarget: 180,
-        qualifiedLeadsTarget: 115,
-        wonLeadsTarget: 55,
-        revenueTarget: 160000,
-        conversionRateTarget: 30,
-        cplTarget: 42,
-        notes: 'Quarterly marketing growth target',
-        updatedBy: manager._id,
-      },
-      {
-        periodType: 'monthly',
-        year: curYear,
-        month: curMonth,
-        quarter: null,
-        scope: 'channel',
-        channel: fb._id,
-        officer: null,
-        totalLeadsTarget: 16,
-        qualifiedLeadsTarget: 10,
-        wonLeadsTarget: 5,
-        revenueTarget: 14000,
-        conversionRateTarget: 30,
-        cplTarget: 45,
-        updatedBy: manager._id,
-      },
-      {
-        periodType: 'monthly',
-        year: curYear,
-        month: curMonth,
-        quarter: null,
-        scope: 'channel',
-        channel: google._id,
-        officer: null,
-        totalLeadsTarget: 18,
-        qualifiedLeadsTarget: 12,
-        wonLeadsTarget: 6,
-        revenueTarget: 18000,
-        conversionRateTarget: 33,
-        cplTarget: 50,
-        updatedBy: manager._id,
-      },
-      ...officers.map((off) => ({
-        periodType: 'monthly',
-        year: curYear,
-        month: curMonth,
-        quarter: null,
-        scope: 'officer',
-        channel: null,
-        officer: off._id,
-        totalLeadsTarget: 22,
-        qualifiedLeadsTarget: 14,
-        wonLeadsTarget: 7,
-        revenueTarget: 20000,
-        conversionRateTarget: 30,
-        cplTarget: 0,
-        updatedBy: manager._id,
-      })),
-    ];
-
-    await Target.insertMany(targets);
-  }
-
-  // 7. Content & Meeting Planner Sample Schedule
-  const plannerCount = await PlannerItem.countDocuments();
-  if (plannerCount === 0) {
-    const fb = channelByCode.get('facebook');
-    const ig = channelByCode.get('instagram');
-    const li = channelByCode.get('linkedin');
-    const wa = channelByCode.get('whatsapp');
-    const sampleLead = await Lead.findOne({ isDeleted: false, stage: { $nin: ['Won (Converted)', 'Lost'] } }).lean();
-
-    const atOffset = (dayOffset: number, hour: number, minute = 0) => {
-      const d = new Date(now);
-      d.setDate(d.getDate() + dayOffset);
-      d.setHours(hour, minute, 0, 0);
-      return d;
-    };
-
-    await PlannerItem.insertMany([
-      {
-        itemType: 'content',
-        title: 'Instagram Reel: Live Fuel Theft Alert Demo',
-        description:
-          '30-second clip showing instant mobile fuel-drop alert and remote immobilizer cut-off for commercial vans. CTA: DM "FLEET" for free quote.',
-        scheduledAt: atOffset(0, 11, 0),
-        status: 'planned',
-        assignedTo: officers[1]?._id || manager._id,
-        createdBy: manager._id,
-        channel: ig?._id || null,
-        campaign: campaigns[3]?._id || null,
-        contentFormat: 'reel_video',
-      },
-      {
-        itemType: 'meeting',
-        title: 'Weekly Marketing & Pipeline Review',
-        description:
-          'Review channel ROI, follow-up backlog, upcoming promo calendar, and monthly target attainment.',
-        scheduledAt: atOffset(0, 15, 0),
-        endAt: atOffset(0, 16, 0),
-        status: 'planned',
-        assignedTo: manager._id,
-        createdBy: manager._id,
-        meetingType: 'team_sync',
-        location: 'Accra Office Boardroom / Google Meet',
-        meetingLink: 'https://meet.google.com/odg-weekly-sync',
-        attendees: ['Kwame Mensah', 'Ama Osei', 'Kofi Boateng', 'Abena Asante'],
-      },
-      {
-        itemType: 'meeting',
-        title: 'GPS Fleet Tracking Live Demo',
-        description:
-          'Walk through real-time route playback, geofencing alerts, and installation pricing for 12 delivery vans.',
-        scheduledAt: atOffset(1, 10, 30),
-        endAt: atOffset(1, 11, 30),
-        status: 'planned',
-        assignedTo: officers[0]?._id || manager._id,
-        createdBy: officers[0]?._id || manager._id,
-        meetingType: 'client_demo',
-        location: 'Tema Industrial Area / Online',
-        meetingLink: 'https://meet.google.com/odg-fleet-demo',
-        attendees: [sampleLead?.contactName || 'Fleet Operations Lead', 'Kofi Boateng'],
-        lead: sampleLead?._id || null,
-      },
-      {
-        itemType: 'content',
-        title: 'LinkedIn Carousel: 5 Ways SMEs Cut Fleet Fuel Costs by 20%',
-        description:
-          'B2B educational carousel targeting logistics managers and corporate transport leads in Ghana.',
-        scheduledAt: atOffset(2, 9, 0),
-        status: 'in_progress',
-        assignedTo: officers[0]?._id || manager._id,
-        createdBy: manager._id,
-        channel: li?._id || null,
-        campaign: campaigns[2]?._id || null,
-        contentFormat: 'carousel',
-      },
-      {
-        itemType: 'content',
-        title: 'WhatsApp Broadcast: End-of-Month Fleet GPS Promo',
-        description:
-          'Broadcast special 10% bundle offer on 5+ vehicle GPS installations to warm enquiries.',
-        scheduledAt: atOffset(4, 10, 0),
-        status: 'planned',
-        assignedTo: officers[2]?._id || officers[0]?._id || manager._id,
-        createdBy: manager._id,
-        channel: wa?._id || null,
-        campaign: campaigns[4]?._id || null,
-        contentFormat: 'broadcast',
-      },
-      {
-        itemType: 'content',
-        title: 'Facebook Customer Story: 24/7 IT Support SLA',
-        description:
-          'Highlight uptime improvements and rapid on-site response for our managed IT corporate clients.',
-        scheduledAt: atOffset(-2, 13, 0),
-        status: 'completed',
-        completedAt: atOffset(-2, 13, 5),
-        assignedTo: manager._id,
-        createdBy: manager._id,
-        channel: fb?._id || null,
-        campaign: campaigns[0]?._id || null,
-        contentFormat: 'post',
-      },
-    ]);
-  }
+  const curYear = now.getFullYear();
+  const curMonth = now.getMonth() + 1;
+  const targetRows: Prisma.TargetCreateManyInput[] = [
+    {
+      periodType: 'monthly',
+      year: curYear,
+      month: curMonth,
+      quarter: null,
+      scope: 'overall',
+      totalLeadsTarget: 60,
+      qualifiedLeadsTarget: 35,
+      wonLeadsTarget: 15,
+      revenueTarget: 35000,
+      conversionRateTarget: 25,
+      cplTarget: 45,
+      updatedById: manager.id,
+    },
+    ...activeOfficers.map((off) => ({
+      periodType: 'monthly',
+      year: curYear,
+      month: curMonth,
+      quarter: null,
+      scope: 'officer',
+      officerId: off.id,
+      totalLeadsTarget: 20,
+      qualifiedLeadsTarget: 12,
+      wonLeadsTarget: 5,
+      revenueTarget: 12000,
+      conversionRateTarget: 25,
+      cplTarget: 0,
+      updatedById: manager.id,
+    })),
+  ];
+  await prisma.target.createMany({ data: targetRows });
 
   return {
-    users: await User.countDocuments(),
-    channels: await Channel.countDocuments(),
-    campaigns: await Campaign.countDocuments(),
-    leads: await Lead.countDocuments(),
-    activities: await Activity.countDocuments(),
-    followUps: await FollowUp.countDocuments(),
-    targets: await Target.countDocuments(),
+    users: users.length,
+    channels: channels.length,
+    campaigns: createdCampaigns.length,
+    leads: leadRows.length,
+    activities: activityRows.length,
+    followUps: followUpRows.length,
+    targets: targetRows.length,
   };
 }
 
-// Allow running directly via `npm --prefix server run seed`
 if (require.main === module) {
-  (async () => {
-    try {
-      await connectDatabase();
-      const summary = await seedFullDemoData(true);
-      logger.info(
-        `Seed complete! Created: ${summary.users} users, ${summary.channels} channels, ${summary.campaigns} campaigns, ${summary.leads} leads, ${summary.activities} activities, ${summary.followUps} follow-ups, ${summary.targets} targets.`
-      );
-      await disconnectDatabase();
-      process.exit(0);
-    } catch (err) {
-      logger.error('Seed script failed:', err);
+  connectDatabase()
+    .then(() => seedFullDemoData(true))
+    .then((summary) => {
+      logger.info('PostgreSQL demo seed complete:', summary);
+      return disconnectDatabase();
+    })
+    .then(() => process.exit(0))
+    .catch((err) => {
+      logger.error('Seed failed:', err);
       process.exit(1);
-    }
-  })();
+    });
 }

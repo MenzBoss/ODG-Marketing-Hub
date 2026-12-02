@@ -1,11 +1,18 @@
-import mongoose from 'mongoose';
-import { Campaign } from '../models/Campaign';
-import { CampaignSpend } from '../models/CampaignSpend';
-import { Lead } from '../models/Lead';
-import { PlannerItem } from '../models/PlannerItem';
+import { Prisma } from '@prisma/client';
+import { prisma } from '../config/db';
+import {
+  isValidId,
+  serializeCampaign,
+  serializeCampaignSpend,
+  serializeLead,
+} from '../utils/prisma';
 import { AppError } from '../utils/AppError';
-import { escapeRegex } from '../utils/regex';
 import { parseDateInput } from '../utils/kpiFormulas';
+
+const CAMPAIGN_INCLUDE = {
+  channel: { select: { id: true, name: true, category: true, color: true, icon: true } },
+  owner: { select: { id: true, name: true, email: true, role: true } },
+};
 
 export class CampaignService {
   static async listCampaigns(query: {
@@ -13,58 +20,71 @@ export class CampaignService {
     status?: string;
     search?: string;
   }) {
-    const filter: Record<string, unknown> = {};
-    if (query.channel) filter.channel = query.channel;
-    if (query.status) filter.status = query.status;
-    if (query.search) {
-      filter.name = new RegExp(escapeRegex(String(query.search).trim()), 'i');
+    const where: Prisma.CampaignWhereInput = {};
+    if (query.channel) {
+      if (!isValidId(query.channel)) {
+        throw new AppError('Invalid channel identifier.', 400);
+      }
+      where.channelId = query.channel;
+    }
+    if (query.status) where.status = query.status;
+    if (query.search && String(query.search).trim()) {
+      where.name = { contains: String(query.search).trim(), mode: 'insensitive' };
     }
 
-    const campaigns = await Campaign.find(filter)
-      .populate('channel', 'name category color icon')
-      .populate('owner', 'name email role')
-      .sort({ startDate: -1, createdAt: -1 })
-      .lean();
-
-    const [spendAgg, leadAgg] = await Promise.all([
-      CampaignSpend.aggregate([
-        {
-          $group: {
-            _id: '$campaign',
-            totalSpend: { $sum: '$amount' },
-            spendEntries: { $sum: 1 },
-          },
+    const [campaigns, spendGroups, leads] = await Promise.all([
+      prisma.campaign.findMany({
+        where,
+        include: CAMPAIGN_INCLUDE,
+        orderBy: [{ startDate: 'desc' }, { createdAt: 'desc' }],
+      }),
+      prisma.campaignSpend.groupBy({
+        by: ['campaignId'],
+        _sum: { amount: true },
+        _count: { _all: true },
+      }),
+      prisma.lead.findMany({
+        where: { isDeleted: false, campaignId: { not: null } },
+        select: {
+          campaignId: true,
+          qualifiedAt: true,
+          stage: true,
+          actualValue: true,
         },
-      ]),
-      Lead.aggregate([
-        { $match: { isDeleted: false, campaign: { $ne: null } } },
-        {
-          $group: {
-            _id: '$campaign',
-            totalLeads: { $sum: 1 },
-            qualifiedLeads: {
-              $sum: { $cond: [{ $ne: ['$qualifiedAt', null] }, 1, 0] },
-            },
-            wonLeads: {
-              $sum: { $cond: [{ $eq: ['$stage', 'Won (Converted)'] }, 1, 0] },
-            },
-            revenueWon: {
-              $sum: {
-                $cond: [{ $eq: ['$stage', 'Won (Converted)'] }, '$actualValue', 0],
-              },
-            },
-          },
-        },
-      ]),
+      }),
     ]);
 
-    const spendMap = new Map(spendAgg.map((s) => [String(s._id), s]));
-    const leadMap = new Map(leadAgg.map((l) => [String(l._id), l]));
+    const spendMap = new Map(
+      spendGroups.map((s) => [
+        s.campaignId,
+        { totalSpend: Number(s._sum.amount || 0), spendEntries: s._count._all },
+      ])
+    );
+
+    const leadMap = new Map<
+      string,
+      { totalLeads: number; qualifiedLeads: number; wonLeads: number; revenueWon: number }
+    >();
+    for (const l of leads) {
+      if (!l.campaignId) continue;
+      const entry = leadMap.get(l.campaignId) || {
+        totalLeads: 0,
+        qualifiedLeads: 0,
+        wonLeads: 0,
+        revenueWon: 0,
+      };
+      entry.totalLeads += 1;
+      if (l.qualifiedAt) entry.qualifiedLeads += 1;
+      if (l.stage === 'Won (Converted)') {
+        entry.wonLeads += 1;
+        entry.revenueWon += Number(l.actualValue || 0);
+      }
+      leadMap.set(l.campaignId, entry);
+    }
 
     return campaigns.map((camp) => {
-      const id = String(camp._id);
-      const s = spendMap.get(id) || { totalSpend: 0, spendEntries: 0 };
-      const l = leadMap.get(id) || {
+      const s = spendMap.get(camp.id) || { totalSpend: 0, spendEntries: 0 };
+      const l = leadMap.get(camp.id) || {
         totalLeads: 0,
         qualifiedLeads: 0,
         wonLeads: 0,
@@ -82,7 +102,7 @@ export class CampaignService {
         l.totalLeads > 0 ? Number(((l.wonLeads / l.totalLeads) * 100).toFixed(1)) : 0;
 
       return {
-        ...camp,
+        ...serializeCampaign(camp),
         metrics: {
           totalSpend,
           spendEntries: s.spendEntries,
@@ -102,119 +122,170 @@ export class CampaignService {
   }
 
   static async getCampaignById(id: string) {
-    const campaign = await Campaign.findById(id)
-      .populate('channel', 'name category color icon')
-      .populate('owner', 'name email role')
-      .lean();
+    if (!isValidId(id)) {
+      throw new AppError('Invalid campaign identifier.', 400);
+    }
+
+    const campaign = await prisma.campaign.findUnique({
+      where: { id },
+      include: CAMPAIGN_INCLUDE,
+    });
 
     if (!campaign) {
       throw new AppError('Campaign not found.', 404);
     }
 
     const [spendHistory, leads] = await Promise.all([
-      CampaignSpend.find({ campaign: id })
-        .populate('loggedBy', 'name email')
-        .sort({ date: -1, createdAt: -1 })
-        .lean(),
-      Lead.find({ campaign: id, isDeleted: false })
-        .populate('assignedTo', 'name email')
-        .sort({ createdAt: -1 })
-        .limit(50)
-        .lean(),
+      prisma.campaignSpend.findMany({
+        where: { campaignId: id },
+        include: { loggedBy: { select: { id: true, name: true, email: true } } },
+        orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
+      }),
+      prisma.lead.findMany({
+        where: { campaignId: id, isDeleted: false },
+        include: { assignedTo: { select: { id: true, name: true, email: true } } },
+        orderBy: { createdAt: 'desc' },
+        take: 50,
+      }),
     ]);
 
-    const totalSpend = spendHistory.reduce((acc, item) => acc + item.amount, 0);
+    const totalSpend = spendHistory.reduce((acc, item) => acc + Number(item.amount || 0), 0);
 
     return {
-      campaign,
-      spendHistory,
+      campaign: serializeCampaign(campaign),
+      spendHistory: spendHistory.map(serializeCampaignSpend),
       totalSpend,
-      leads,
+      leads: leads.map(serializeLead),
     };
   }
 
   static async createCampaign(input: Record<string, any>, actorUserId: string) {
+    if (!isValidId(input.channel)) {
+      throw new AppError('Invalid channel identifier.', 400);
+    }
+    const ownerId =
+      input.owner && String(input.owner).trim() !== '' ? String(input.owner).trim() : actorUserId;
+    if (ownerId && !isValidId(ownerId)) {
+      throw new AppError('Invalid owner identifier.', 400);
+    }
+
     const startDate = parseDateInput(String(input.startDate), 'noon');
     const endDate =
       input.endDate && String(input.endDate).trim() !== ''
         ? parseDateInput(String(input.endDate), 'noon')
-        : undefined;
+        : null;
 
     if (endDate && endDate.getTime() < startDate.getTime()) {
       throw new AppError('Campaign end date cannot be earlier than start date.', 400);
     }
 
-    const campaign = await Campaign.create({
-      ...input,
-      owner: input.owner && String(input.owner).trim() !== '' ? input.owner : actorUserId,
-      endDate,
-      startDate,
+    const campaign = await prisma.campaign.create({
+      data: {
+        name: String(input.name).trim(),
+        channelId: String(input.channel),
+        objective: String(input.objective).trim(),
+        startDate,
+        endDate,
+        budget: Number(input.budget) || 0,
+        status: input.status || 'active',
+        ownerId,
+        notes: input.notes ? String(input.notes).trim() : null,
+      },
+      include: CAMPAIGN_INCLUDE,
     });
 
-    return Campaign.findById(campaign._id)
-      .populate('channel', 'name category color icon')
-      .populate('owner', 'name email role');
+    return serializeCampaign(campaign);
   }
 
   static async updateCampaign(id: string, input: Record<string, any>) {
-    const existing = await Campaign.findById(id).select('channel startDate endDate').lean();
+    if (!isValidId(id)) {
+      throw new AppError('Invalid campaign identifier.', 400);
+    }
+
+    const existing = await prisma.campaign.findUnique({
+      where: { id },
+      select: { id: true, channelId: true, startDate: true, endDate: true },
+    });
     if (!existing) {
       throw new AppError('Campaign not found.', 404);
     }
 
-    const updateData = { ...input };
-    if (updateData.owner === '') {
-      updateData.owner = null;
-    }
-    if (updateData.startDate) {
-      updateData.startDate = parseDateInput(String(updateData.startDate), 'noon');
-    }
-    if (updateData.endDate === '' || updateData.endDate === null) {
-      updateData.endDate = null;
-    } else if (updateData.endDate) {
-      updateData.endDate = parseDateInput(String(updateData.endDate), 'noon');
+    const updateData: Prisma.CampaignUncheckedUpdateInput = {};
+    if (input.name !== undefined) updateData.name = String(input.name).trim();
+    if (input.objective !== undefined) updateData.objective = String(input.objective).trim();
+    if (input.budget !== undefined) updateData.budget = Number(input.budget) || 0;
+    if (input.status !== undefined) updateData.status = String(input.status);
+    if (input.notes !== undefined) updateData.notes = input.notes ? String(input.notes).trim() : null;
+
+    if (input.channel !== undefined) {
+      if (!isValidId(input.channel)) {
+        throw new AppError('Invalid channel identifier.', 400);
+      }
+      updateData.channelId = String(input.channel);
     }
 
-    const effectiveStart = updateData.startDate || existing.startDate;
-    const effectiveEnd = updateData.endDate !== undefined ? updateData.endDate : existing.endDate;
-    if (effectiveStart && effectiveEnd && new Date(effectiveEnd) < new Date(effectiveStart)) {
+    if (input.owner !== undefined) {
+      if (!input.owner || String(input.owner).trim() === '') {
+        updateData.ownerId = null;
+      } else {
+        if (!isValidId(input.owner)) {
+          throw new AppError('Invalid owner identifier.', 400);
+        }
+        updateData.ownerId = String(input.owner);
+      }
+    }
+
+    let nextStart = existing.startDate;
+    let nextEnd = existing.endDate;
+
+    if (input.startDate) {
+      nextStart = parseDateInput(String(input.startDate), 'noon');
+      updateData.startDate = nextStart;
+    }
+    if (input.endDate === '' || input.endDate === null) {
+      nextEnd = null;
+      updateData.endDate = null;
+    } else if (input.endDate) {
+      nextEnd = parseDateInput(String(input.endDate), 'noon');
+      updateData.endDate = nextEnd;
+    }
+
+    if (nextStart && nextEnd && new Date(nextEnd) < new Date(nextStart)) {
       throw new AppError('Campaign end date cannot be earlier than start date.', 400);
     }
 
-    const campaign = await Campaign.findByIdAndUpdate(
-      id,
-      { $set: updateData },
-      { new: true, runValidators: true }
-    )
-      .populate('channel', 'name category color icon')
-      .populate('owner', 'name email role');
+    const campaign = await prisma.campaign.update({
+      where: { id },
+      data: updateData,
+      include: CAMPAIGN_INCLUDE,
+    });
 
-    if (!campaign) {
-      throw new AppError('Campaign not found.', 404);
+    if (updateData.channelId && updateData.channelId !== existing.channelId) {
+      await prisma.campaignSpend.updateMany({
+        where: { campaignId: campaign.id },
+        data: { channelId: String(updateData.channelId) },
+      });
     }
 
-    if (updateData.channel && String(updateData.channel) !== String(existing.channel)) {
-      await CampaignSpend.updateMany(
-        { campaign: campaign._id },
-        { $set: { channel: updateData.channel } }
-      );
-    }
-
-    return campaign;
+    return serializeCampaign(campaign);
   }
 
   static async deleteCampaign(id: string) {
-    const campaign = await Campaign.findById(id);
+    if (!isValidId(id)) {
+      throw new AppError('Invalid campaign identifier.', 400);
+    }
+
+    const campaign = await prisma.campaign.findUnique({ where: { id }, select: { id: true } });
     if (!campaign) {
       throw new AppError('Campaign not found.', 404);
     }
-    const campaignObjectId = new mongoose.Types.ObjectId(id);
-    await Promise.all([
-      CampaignSpend.deleteMany({ campaign: campaignObjectId }),
-      Lead.updateMany({ campaign: campaignObjectId }, { $set: { campaign: null } }),
-      PlannerItem.updateMany({ campaign: campaignObjectId }, { $set: { campaign: null } }),
+
+    await prisma.$transaction([
+      prisma.campaignSpend.deleteMany({ where: { campaignId: id } }),
+      prisma.lead.updateMany({ where: { campaignId: id }, data: { campaignId: null } }),
+      prisma.plannerItem.updateMany({ where: { campaignId: id }, data: { campaignId: null } }),
+      prisma.campaign.delete({ where: { id } }),
     ]);
-    await campaign.deleteOne();
   }
 
   static async addSpend(
@@ -222,30 +293,45 @@ export class CampaignService {
     input: { date?: string; amount: number; note?: string },
     actorUserId: string
   ) {
-    const campaign = await Campaign.findById(campaignId);
+    if (!isValidId(campaignId)) {
+      throw new AppError('Invalid campaign identifier.', 400);
+    }
+
+    const campaign = await prisma.campaign.findUnique({
+      where: { id: campaignId },
+      select: { id: true, channelId: true },
+    });
     if (!campaign) {
       throw new AppError('Campaign not found.', 404);
     }
 
-    const spend = await CampaignSpend.create({
-      campaign: campaign._id,
-      channel: campaign.channel,
-      date: input.date ? parseDateInput(String(input.date), 'noon') : new Date(),
-      amount: input.amount,
-      note: input.note,
-      loggedBy: actorUserId,
+    const spend = await prisma.campaignSpend.create({
+      data: {
+        campaignId: campaign.id,
+        channelId: campaign.channelId,
+        date: input.date ? parseDateInput(String(input.date), 'noon') : new Date(),
+        amount: Number(input.amount),
+        note: input.note?.trim() || null,
+        loggedById: actorUserId,
+      },
+      include: { loggedBy: { select: { id: true, name: true, email: true } } },
     });
 
-    return CampaignSpend.findById(spend._id).populate('loggedBy', 'name email');
+    return serializeCampaignSpend(spend);
   }
 
   static async deleteSpend(campaignId: string, spendId: string) {
-    const deleted = await CampaignSpend.findOneAndDelete({
-      _id: spendId,
-      campaign: campaignId,
+    if (!isValidId(campaignId) || !isValidId(spendId)) {
+      throw new AppError('Invalid identifier.', 400);
+    }
+
+    const existing = await prisma.campaignSpend.findFirst({
+      where: { id: spendId, campaignId },
+      select: { id: true },
     });
-    if (!deleted) {
+    if (!existing) {
       throw new AppError('Spend entry not found.', 404);
     }
+    await prisma.campaignSpend.delete({ where: { id: spendId } });
   }
 }

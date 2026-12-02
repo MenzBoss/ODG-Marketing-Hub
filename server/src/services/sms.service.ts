@@ -1,19 +1,18 @@
 import crypto from 'crypto';
-import mongoose from 'mongoose';
+import { Prisma } from '@prisma/client';
 import { env } from '../config/env';
 import { logger } from '../config/logger';
-import { Lead, ILead } from '../models/Lead';
-import { Activity } from '../models/Activity';
-import { Setting } from '../models/Setting';
-import { SmsMessage, ISmsMessage, SmsMode } from '../models/SmsMessage';
+import { prisma } from '../config/db';
 import {
+  DEFAULT_LOSS_REASONS,
+  DEFAULT_PIPELINE_STAGES,
+  DEFAULT_SERVICE_TYPES,
   DEFAULT_SMS_TEMPLATES,
-  ISmsTemplate,
-  SmsTemplate,
+  SmsMode,
   SmsTemplateCategory,
-} from '../models/SmsTemplate';
+} from '../constants/defaults';
+import { isValidId, serializeSmsMessage, serializeSmsTemplate } from '../utils/prisma';
 import { AppError } from '../utils/AppError';
-import { escapeRegex } from '../utils/regex';
 import {
   calculateSmsMetrics,
   normalizeGhanaPhone,
@@ -50,7 +49,14 @@ interface HubtelBatchResult {
 }
 
 interface ResolvedBulkRecipient {
-  lead: ILead;
+  lead: {
+    id: string;
+    leadNumber: string;
+    contactName: string;
+    company: string | null;
+    phone: string;
+    stage: string;
+  };
   displayPhone: string;
   msisdn: string;
 }
@@ -103,8 +109,11 @@ async function resolveSenderId(requested?: string): Promise<string> {
     return trimmedReq;
   }
 
-  const settings = await Setting.findOne({ key: 'global' }).select('smsSenderId').lean();
-  const configured = String((settings as { smsSenderId?: string } | null)?.smsSenderId || '').trim();
+  const settings = await prisma.setting.findUnique({
+    where: { key: 'global' },
+    select: { smsSenderId: true },
+  });
+  const configured = String(settings?.smsSenderId || '').trim();
   if (configured && SENDER_ID_REGEX.test(configured)) {
     return configured;
   }
@@ -274,38 +283,48 @@ async function resolveBulkLeadAudience(input: {
   };
   content: string;
 }) {
-  const query: Record<string, any> = { isDeleted: false };
+  const where: Prisma.LeadWhereInput = { isDeleted: false };
 
   if (input.leadIds && input.leadIds.length > 0) {
-    const validIds = input.leadIds.filter((id) => mongoose.Types.ObjectId.isValid(id));
+    const validIds = input.leadIds.filter((id) => isValidId(id));
     if (validIds.length === 0) {
       throw new AppError('No valid lead identifiers were provided.', 400);
     }
-    query._id = { $in: validIds };
+    where.id = { in: validIds };
   } else if (input.filters) {
-    if (input.filters.stage) query.stage = input.filters.stage;
+    if (input.filters.stage) where.stage = input.filters.stage;
     if (input.filters.channel) {
-      if (!mongoose.Types.ObjectId.isValid(input.filters.channel)) {
+      if (!isValidId(input.filters.channel)) {
         throw new AppError('Invalid channel filter.', 400);
       }
-      query.channel = input.filters.channel;
+      where.channelId = input.filters.channel;
     }
-    if (input.filters.serviceInterest) query.serviceInterest = input.filters.serviceInterest;
-    if (input.filters.priority) query.priority = input.filters.priority;
+    if (input.filters.serviceInterest) where.serviceInterest = input.filters.serviceInterest;
+    if (input.filters.priority) where.priority = input.filters.priority;
     if (input.filters.assignedTo) {
       if (input.filters.assignedTo === 'unassigned') {
-        query.assignedTo = null;
-      } else if (mongoose.Types.ObjectId.isValid(input.filters.assignedTo)) {
-        query.assignedTo = input.filters.assignedTo;
+        where.assignedToId = null;
+      } else if (isValidId(input.filters.assignedTo)) {
+        where.assignedToId = input.filters.assignedTo;
       } else {
         throw new AppError('Invalid assigned officer filter.', 400);
       }
     }
   }
 
-  const matchedLeads = await Lead.find(query)
-    .sort({ createdAt: -1 })
-    .limit(MAX_BULK_RECIPIENTS + 1);
+  const matchedLeads = await prisma.lead.findMany({
+    where,
+    select: {
+      id: true,
+      leadNumber: true,
+      contactName: true,
+      company: true,
+      phone: true,
+      stage: true,
+    },
+    orderBy: { createdAt: 'desc' },
+    take: MAX_BULK_RECIPIENTS + 1,
+  });
 
   if (matchedLeads.length > MAX_BULK_RECIPIENTS) {
     throw new AppError(
@@ -379,27 +398,27 @@ export class SmsService {
       senderId?: string;
     },
     actor: SmsActor
-  ): Promise<ISmsMessage> {
+  ) {
     if (!['admin', 'manager', 'officer'].includes(actor.role)) {
       throw new AppError('Your role does not have permission to send SMS messages.', 403);
     }
 
-    let lead: ILead | null = null;
+    let lead: { id: string; contactName: string; phone: string; assignedToId: string | null } | null =
+      null;
 
     if (input.leadId) {
-      if (!mongoose.Types.ObjectId.isValid(input.leadId)) {
+      if (!isValidId(input.leadId)) {
         throw new AppError('Invalid lead identifier.', 400);
       }
-      lead = await Lead.findOne({ _id: input.leadId, isDeleted: false });
+      lead = await prisma.lead.findFirst({
+        where: { id: input.leadId, isDeleted: false },
+        select: { id: true, contactName: true, phone: true, assignedToId: true },
+      });
       if (!lead) {
         throw new AppError('Lead not found.', 404);
       }
 
-      if (
-        actor.role === 'officer' &&
-        lead.assignedTo &&
-        String(lead.assignedTo) !== actor.userId
-      ) {
+      if (actor.role === 'officer' && lead.assignedToId && lead.assignedToId !== actor.userId) {
         throw new AppError('Officers can only send SMS to leads assigned to themselves.', 403);
       }
     } else if (actor.role === 'officer') {
@@ -440,59 +459,65 @@ export class SmsService {
         : 'sent'
       : 'failed';
 
-    let activityId: mongoose.Types.ObjectId | null = null;
+    let activityId: string | null = null;
     if (lead && gatewayResult.ok) {
-      const activity = await Activity.create({
-        lead: lead._id,
-        type: 'sms',
-        subject:
-          mode === 'sandbox'
-            ? `SMS sent to ${normalized.displayPhone} (Sandbox)`
-            : `SMS sent to ${normalized.displayPhone}`,
-        description: messageContent,
-        outcome:
-          mode === 'sandbox'
-            ? `Simulated via Hubtel Sandbox (Sender: ${senderId}, ${metrics.segments} seg)`
-            : `Submitted via Hubtel (ID: ${gatewayResult.messageId || 'pending'}, Sender: ${senderId}, ${metrics.segments} seg)`,
-        performedAt: new Date(),
-        performedBy: new mongoose.Types.ObjectId(actor.userId),
+      const activity = await prisma.activity.create({
+        data: {
+          leadId: lead.id,
+          type: 'sms',
+          subject:
+            mode === 'sandbox'
+              ? `SMS sent to ${normalized.displayPhone} (Sandbox)`
+              : `SMS sent to ${normalized.displayPhone}`,
+          description: messageContent,
+          outcome:
+            mode === 'sandbox'
+              ? `Simulated via Hubtel Sandbox (Sender: ${senderId}, ${metrics.segments} seg)`
+              : `Submitted via Hubtel (ID: ${gatewayResult.messageId || 'pending'}, Sender: ${senderId}, ${metrics.segments} seg)`,
+          performedAt: new Date(),
+          performedById: actor.userId,
+        },
       });
-      activityId = activity._id;
+      activityId = activity.id;
 
-      await Lead.updateOne(
-        { _id: lead._id },
-        { $set: { lastContactAt: new Date() } }
-      );
+      await prisma.lead.update({
+        where: { id: lead.id },
+        data: { lastContactAt: new Date() },
+      });
     }
 
-    const saved = await SmsMessage.create({
-      lead: lead ? lead._id : null,
-      recipientName,
-      recipientPhone: normalized.displayPhone,
-      msisdn: normalized.msisdn,
-      senderId,
-      content: messageContent,
-      segments: metrics.segments,
-      encoding: metrics.encoding,
-      sendType: 'single',
-      batchId: null,
-      provider: 'hubtel',
-      mode,
-      status,
-      providerMessageId: gatewayResult.messageId,
-      providerStatus: gatewayResult.status,
-      providerStatusDescription: gatewayResult.statusDescription,
-      providerRate: gatewayResult.rate,
-      networkId: gatewayResult.networkId,
-      sentBy: new mongoose.Types.ObjectId(actor.userId),
-      activityId,
+    const saved = await prisma.smsMessage.create({
+      data: {
+        leadId: lead ? lead.id : null,
+        recipientName,
+        recipientPhone: normalized.displayPhone,
+        msisdn: normalized.msisdn,
+        senderId,
+        content: messageContent,
+        segments: metrics.segments,
+        encoding: metrics.encoding,
+        sendType: 'single',
+        batchId: null,
+        provider: 'hubtel',
+        mode,
+        status,
+        providerMessageId: gatewayResult.messageId,
+        providerStatus: gatewayResult.status,
+        providerStatusDescription: gatewayResult.statusDescription,
+        providerRate: gatewayResult.rate,
+        networkId: gatewayResult.networkId,
+        sentById: actor.userId,
+        activityId,
+      },
+      include: {
+        lead: {
+          select: { id: true, leadNumber: true, contactName: true, company: true, phone: true, stage: true },
+        },
+        sentBy: { select: { id: true, name: true, email: true, role: true } },
+      },
     });
 
-    const populated = await SmsMessage.findById(saved._id)
-      .populate('lead', 'leadNumber contactName company phone stage')
-      .populate('sentBy', 'name email role');
-
-    return populated!;
+    return serializeSmsMessage(saved);
   }
 
   static async previewBulkSms(
@@ -525,7 +550,7 @@ export class SmsService {
       skippedDuplicateCount: audience.skippedDuplicateCount,
       totalSegments,
       recipientsPreview: audience.recipients.slice(0, 25).map((r) => ({
-        leadId: r.lead._id,
+        leadId: r.lead.id,
         leadNumber: r.lead.leadNumber,
         contactName: r.lead.contactName,
         company: r.lead.company || '',
@@ -566,10 +591,9 @@ export class SmsService {
     const metrics = calculateSmsMetrics(messageContent);
     const senderId = await resolveSenderId(input.senderId);
     const { mode } = resolveGatewayMode();
-    const actorObjectId = new mongoose.Types.ObjectId(actor.userId);
     const now = new Date();
 
-    const createdMessages: ISmsMessage[] = [];
+    const sampleMessageIds: string[] = [];
     let sentCount = 0;
     let simulatedCount = 0;
     let failedCount = 0;
@@ -601,68 +625,79 @@ export class SmsService {
           : 'sent'
         : 'failed';
 
-      const activityByLeadId = new Map<string, mongoose.Types.ObjectId>();
+      const activityByLeadId = new Map<string, string>();
 
       if (chunkResult.ok) {
-        const activitiesToInsert = chunk.map((r) => ({
-          lead: r.lead._id,
-          type: 'sms' as const,
-          subject:
-            mode === 'sandbox'
-              ? `Bulk SMS sent to ${r.displayPhone} (Sandbox)`
-              : `Bulk SMS sent to ${r.displayPhone}`,
-          description: messageContent,
-          outcome:
-            mode === 'sandbox'
-              ? `Simulated bulk SMS via Hubtel Sandbox (Sender: ${senderId}, ${metrics.segments} seg)`
-              : `Submitted in Hubtel batch ${chunkBatchId} (Sender: ${senderId}, ${metrics.segments} seg)`,
-          performedAt: now,
-          performedBy: actorObjectId,
-        }));
-
-        const insertedActivities = await Activity.insertMany(activitiesToInsert);
-        for (const act of insertedActivities) {
-          activityByLeadId.set(String(act.lead), act._id);
+        const createdActivities = await prisma.$transaction(
+          chunk.map((r) =>
+            prisma.activity.create({
+              data: {
+                leadId: r.lead.id,
+                type: 'sms',
+                subject:
+                  mode === 'sandbox'
+                    ? `Bulk SMS sent to ${r.displayPhone} (Sandbox)`
+                    : `Bulk SMS sent to ${r.displayPhone}`,
+                description: messageContent,
+                outcome:
+                  mode === 'sandbox'
+                    ? `Simulated bulk SMS via Hubtel Sandbox (Sender: ${senderId}, ${metrics.segments} seg)`
+                    : `Submitted in Hubtel batch ${chunkBatchId} (Sender: ${senderId}, ${metrics.segments} seg)`,
+                performedAt: now,
+                performedById: actor.userId,
+              },
+              select: { id: true, leadId: true },
+            })
+          )
+        );
+        for (const act of createdActivities) {
+          activityByLeadId.set(act.leadId, act.id);
         }
 
-        await Lead.updateMany(
-          { _id: { $in: chunk.map((r) => r.lead._id) } },
-          { $set: { lastContactAt: now } }
-        );
+        await prisma.lead.updateMany({
+          where: { id: { in: chunk.map((r) => r.lead.id) } },
+          data: { lastContactAt: now },
+        });
       }
 
-      const smsDocs = chunk.map((r) => {
-        totalSegments += metrics.segments;
-        if (chunkStatus === 'sent') sentCount += 1;
-        else if (chunkStatus === 'simulated') simulatedCount += 1;
-        else failedCount += 1;
+      const createdSms = await prisma.$transaction(
+        chunk.map((r) => {
+          totalSegments += metrics.segments;
+          if (chunkStatus === 'sent') sentCount += 1;
+          else if (chunkStatus === 'simulated') simulatedCount += 1;
+          else failedCount += 1;
 
-        return {
-          lead: r.lead._id,
-          recipientName: r.lead.contactName,
-          recipientPhone: r.displayPhone,
-          msisdn: r.msisdn,
-          senderId,
-          content: messageContent,
-          segments: metrics.segments,
-          encoding: metrics.encoding,
-          sendType: 'bulk' as const,
-          batchId: chunkBatchId,
-          provider: 'hubtel' as const,
-          mode,
-          status: chunkStatus,
-          providerMessageId: messageIdByRecipient.get(r.msisdn) || null,
-          providerStatus: chunkResult.status,
-          providerStatusDescription: chunkResult.statusDescription,
-          providerRate: null,
-          networkId: mode === 'sandbox' ? 'SIMULATED' : null,
-          sentBy: actorObjectId,
-          activityId: activityByLeadId.get(String(r.lead._id)) || null,
-        };
-      });
+          return prisma.smsMessage.create({
+            data: {
+              leadId: r.lead.id,
+              recipientName: r.lead.contactName,
+              recipientPhone: r.displayPhone,
+              msisdn: r.msisdn,
+              senderId,
+              content: messageContent,
+              segments: metrics.segments,
+              encoding: metrics.encoding,
+              sendType: 'bulk',
+              batchId: chunkBatchId,
+              provider: 'hubtel',
+              mode,
+              status: chunkStatus,
+              providerMessageId: messageIdByRecipient.get(r.msisdn) || null,
+              providerStatus: chunkResult.status,
+              providerStatusDescription: chunkResult.statusDescription,
+              providerRate: null,
+              networkId: mode === 'sandbox' ? 'SIMULATED' : null,
+              sentById: actor.userId,
+              activityId: activityByLeadId.get(r.lead.id) || null,
+            },
+            select: { id: true },
+          });
+        })
+      );
 
-      const insertedSms = await SmsMessage.insertMany(smsDocs);
-      createdMessages.push(...(insertedSms as unknown as ISmsMessage[]));
+      for (const m of createdSms) {
+        if (sampleMessageIds.length < 5) sampleMessageIds.push(m.id);
+      }
     }
 
     return {
@@ -676,7 +711,7 @@ export class SmsService {
       skippedInvalidCount: audience.skippedInvalidCount,
       skippedDuplicateCount: audience.skippedDuplicateCount,
       totalSegments,
-      sampleMessageIds: createdMessages.slice(0, 5).map((m) => m._id),
+      sampleMessageIds,
     };
   }
 
@@ -696,99 +731,85 @@ export class SmsService {
     const limit = Math.min(100, Math.max(1, Number(query.limit) || 25));
     const skip = (page - 1) * limit;
 
-    const filter: Record<string, any> = {};
-    const andClauses: Record<string, any>[] = [];
+    const where: Prisma.SmsMessageWhereInput = {};
+    const andClauses: Prisma.SmsMessageWhereInput[] = [];
 
     if (actor.role === 'officer') {
-      const assignedLeadIds = await Lead.find({
-        assignedTo: actor.userId,
-        isDeleted: false,
-      }).distinct('_id');
-
       andClauses.push({
-        $or: [
-          { sentBy: new mongoose.Types.ObjectId(actor.userId) },
-          { lead: { $in: assignedLeadIds } },
-        ],
+        OR: [{ sentById: actor.userId }, { lead: { assignedToId: actor.userId, isDeleted: false } }],
       });
     }
 
     if (query.leadId) {
-      if (!mongoose.Types.ObjectId.isValid(query.leadId)) {
+      if (!isValidId(query.leadId)) {
         throw new AppError('Invalid lead identifier.', 400);
       }
-      filter.lead = new mongoose.Types.ObjectId(query.leadId);
+      where.leadId = query.leadId;
     }
 
     if (query.status && ['sent', 'simulated', 'failed'].includes(query.status)) {
-      filter.status = query.status;
+      where.status = query.status;
     }
     if (query.mode && ['live', 'sandbox'].includes(query.mode)) {
-      filter.mode = query.mode;
+      where.mode = query.mode;
     }
     if (query.sendType && ['single', 'bulk'].includes(query.sendType)) {
-      filter.sendType = query.sendType;
+      where.sendType = query.sendType;
     }
 
     if (query.search && String(query.search).trim()) {
-      const regex = new RegExp(escapeRegex(String(query.search).trim()), 'i');
+      const term = String(query.search).trim();
       andClauses.push({
-        $or: [
-          { recipientName: regex },
-          { recipientPhone: regex },
-          { content: regex },
-          { senderId: regex },
-          { providerMessageId: regex },
+        OR: [
+          { recipientName: { contains: term, mode: 'insensitive' } },
+          { recipientPhone: { contains: term, mode: 'insensitive' } },
+          { content: { contains: term, mode: 'insensitive' } },
+          { senderId: { contains: term, mode: 'insensitive' } },
+          { providerMessageId: { contains: term, mode: 'insensitive' } },
         ],
       });
     }
 
     if (andClauses.length > 0) {
-      filter.$and = andClauses;
+      where.AND = andClauses;
     }
 
-    const [messages, total, summaryAgg] = await Promise.all([
-      SmsMessage.find(filter)
-        .populate('lead', 'leadNumber contactName company phone stage')
-        .populate('sentBy', 'name email role')
-        .sort({ createdAt: -1 })
-        .skip(skip)
-        .limit(limit),
-      SmsMessage.countDocuments(filter),
-      SmsMessage.aggregate([
-        { $match: filter },
-        {
-          $group: {
-            _id: null,
-            totalMessages: { $sum: 1 },
-            sentCount: { $sum: { $cond: [{ $eq: ['$status', 'sent'] }, 1, 0] } },
-            simulatedCount: { $sum: { $cond: [{ $eq: ['$status', 'simulated'] }, 1, 0] } },
-            failedCount: { $sum: { $cond: [{ $eq: ['$status', 'failed'] }, 1, 0] } },
-            totalSegments: { $sum: '$segments' },
-            totalCost: { $sum: { $ifNull: ['$providerRate', 0] } },
+    const [messages, total, statusGroups, sums] = await Promise.all([
+      prisma.smsMessage.findMany({
+        where,
+        include: {
+          lead: {
+            select: { id: true, leadNumber: true, contactName: true, company: true, phone: true, stage: true },
           },
+          sentBy: { select: { id: true, name: true, email: true, role: true } },
         },
-      ]),
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: limit,
+      }),
+      prisma.smsMessage.count({ where }),
+      prisma.smsMessage.groupBy({
+        by: ['status'],
+        where,
+        _count: { _all: true },
+      }),
+      prisma.smsMessage.aggregate({
+        where,
+        _sum: { segments: true, providerRate: true },
+      }),
     ]);
 
-    const summary = summaryAgg[0] || {
-      totalMessages: 0,
-      sentCount: 0,
-      simulatedCount: 0,
-      failedCount: 0,
-      totalSegments: 0,
-      totalCost: 0,
-    };
+    const statusCountMap = new Map(statusGroups.map((g) => [g.status, g._count._all]));
 
     return {
-      messages,
+      messages: messages.map(serializeSmsMessage),
       summary: {
-        totalMessages: summary.totalMessages,
-        sentCount: summary.sentCount,
-        simulatedCount: summary.simulatedCount,
-        failedCount: summary.failedCount,
-        totalSegments: summary.totalSegments,
-        totalCost: Number((summary.totalCost || 0).toFixed(4)),
+        totalMessages: total,
+        sentCount: statusCountMap.get('sent') || 0,
+        simulatedCount: statusCountMap.get('simulated') || 0,
+        failedCount: statusCountMap.get('failed') || 0,
+        totalSegments: Number(sums._sum.segments || 0),
+        totalCost: Number((Number(sums._sum.providerRate || 0)).toFixed(4)),
       },
       meta: {
         page,
@@ -800,48 +821,54 @@ export class SmsService {
   }
 
   static async ensureDefaultTemplatesSeeded(): Promise<void> {
-    const existingSetting = await Setting.findOne({ key: 'global' })
-      .select('smsTemplatesSeeded')
-      .lean();
+    const existingSetting = await prisma.setting.findUnique({
+      where: { key: 'global' },
+      select: { id: true, smsTemplatesSeeded: true },
+    });
 
     if (existingSetting?.smsTemplatesSeeded) return;
 
-    const claimed = await Setting.findOneAndUpdate(
-      { key: 'global', smsTemplatesSeeded: { $ne: true } },
-      { $set: { smsTemplatesSeeded: true } },
-      { new: false }
-    );
-
-    if (!claimed && existingSetting) {
-      return;
+    if (existingSetting) {
+      const claim = await prisma.setting.updateMany({
+        where: { key: 'global', smsTemplatesSeeded: false },
+        data: { smsTemplatesSeeded: true },
+      });
+      if (claim.count === 0) return;
+    } else {
+      await prisma.setting.create({
+        data: {
+          key: 'global',
+          smsTemplatesSeeded: true,
+          pipelineStages: DEFAULT_PIPELINE_STAGES as unknown as Prisma.InputJsonValue,
+          serviceTypes: DEFAULT_SERVICE_TYPES,
+          lossReasons: DEFAULT_LOSS_REASONS,
+          reportPresets: [] as unknown as Prisma.InputJsonValue,
+        },
+      });
     }
 
-    if (!existingSetting) {
-      await Setting.findOneAndUpdate(
-        { key: 'global' },
-        { $set: { smsTemplatesSeeded: true } },
-        { upsert: true }
-      );
-    }
-
-    const count = await SmsTemplate.countDocuments();
+    const count = await prisma.smsTemplate.count();
     if (count === 0) {
-      await SmsTemplate.insertMany(DEFAULT_SMS_TEMPLATES);
+      await prisma.smsTemplate.createMany({ data: DEFAULT_SMS_TEMPLATES });
     }
   }
 
-  static async listTemplates(): Promise<ISmsTemplate[]> {
+  static async listTemplates() {
     await SmsService.ensureDefaultTemplatesSeeded();
-    return SmsTemplate.find()
-      .populate('createdBy', 'name email role')
-      .populate('updatedBy', 'name email role')
-      .sort({ createdAt: 1 });
+    const templates = await prisma.smsTemplate.findMany({
+      include: {
+        createdBy: { select: { id: true, name: true, email: true, role: true } },
+        updatedBy: { select: { id: true, name: true, email: true, role: true } },
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+    return templates.map(serializeSmsTemplate);
   }
 
   static async createTemplate(
     input: { name: string; category?: SmsTemplateCategory; body: string },
     actor: SmsActor
-  ): Promise<ISmsTemplate> {
+  ) {
     if (!['admin', 'manager', 'officer'].includes(actor.role)) {
       throw new AppError('Your role does not have permission to create SMS templates.', 403);
     }
@@ -849,103 +876,105 @@ export class SmsService {
     await SmsService.ensureDefaultTemplatesSeeded();
 
     const name = input.name.trim();
-    const duplicate = await SmsTemplate.findOne({
-      name: new RegExp(`^${escapeRegex(name)}$`, 'i'),
+    const duplicate = await prisma.smsTemplate.findFirst({
+      where: { name: { equals: name, mode: 'insensitive' } },
+      select: { id: true },
     });
     if (duplicate) {
       throw new AppError('An SMS template with this name already exists.', 409);
     }
 
-    const actorId = new mongoose.Types.ObjectId(actor.userId);
-    const created = await SmsTemplate.create({
-      name,
-      category: input.category || 'General',
-      body: input.body.trim(),
-      isDefault: false,
-      createdBy: actorId,
-      updatedBy: actorId,
+    const created = await prisma.smsTemplate.create({
+      data: {
+        name,
+        category: input.category || 'General',
+        body: input.body.trim(),
+        isDefault: false,
+        createdById: actor.userId,
+        updatedById: actor.userId,
+      },
+      include: {
+        createdBy: { select: { id: true, name: true, email: true, role: true } },
+        updatedBy: { select: { id: true, name: true, email: true, role: true } },
+      },
     });
 
-    const populated = await SmsTemplate.findById(created._id)
-      .populate('createdBy', 'name email role')
-      .populate('updatedBy', 'name email role');
-    return populated!;
+    return serializeSmsTemplate(created);
   }
 
   static async updateTemplate(
     id: string,
     input: { name?: string; category?: SmsTemplateCategory; body?: string },
     actor: SmsActor
-  ): Promise<ISmsTemplate> {
+  ) {
     if (!['admin', 'manager', 'officer'].includes(actor.role)) {
       throw new AppError('Your role does not have permission to update SMS templates.', 403);
     }
-    if (!mongoose.Types.ObjectId.isValid(id)) {
+    if (!isValidId(id)) {
       throw new AppError('Invalid SMS template identifier.', 400);
     }
 
-    const template = await SmsTemplate.findById(id);
+    const template = await prisma.smsTemplate.findUnique({ where: { id } });
     if (!template) {
       throw new AppError('SMS template not found.', 404);
     }
 
-    if (
-      actor.role === 'officer' &&
-      (!template.createdBy || String(template.createdBy) !== actor.userId)
-    ) {
+    if (actor.role === 'officer' && (!template.createdById || template.createdById !== actor.userId)) {
       throw new AppError('Officers can only edit SMS templates they created.', 403);
     }
 
+    const updateData: Prisma.SmsTemplateUncheckedUpdateInput = {
+      updatedById: actor.userId,
+    };
+
     if (input.name !== undefined) {
       const nextName = input.name.trim();
-      const duplicate = await SmsTemplate.findOne({
-        _id: { $ne: template._id },
-        name: new RegExp(`^${escapeRegex(nextName)}$`, 'i'),
+      const duplicate = await prisma.smsTemplate.findFirst({
+        where: {
+          id: { not: template.id },
+          name: { equals: nextName, mode: 'insensitive' },
+        },
+        select: { id: true },
       });
       if (duplicate) {
         throw new AppError('Another SMS template with this name already exists.', 409);
       }
-      template.name = nextName;
+      updateData.name = nextName;
     }
 
-    if (input.category !== undefined) {
-      template.category = input.category;
-    }
-    if (input.body !== undefined) {
-      template.body = input.body.trim();
-    }
-    template.updatedBy = new mongoose.Types.ObjectId(actor.userId);
+    if (input.category !== undefined) updateData.category = input.category;
+    if (input.body !== undefined) updateData.body = input.body.trim();
 
-    await template.save();
+    const updated = await prisma.smsTemplate.update({
+      where: { id },
+      data: updateData,
+      include: {
+        createdBy: { select: { id: true, name: true, email: true, role: true } },
+        updatedBy: { select: { id: true, name: true, email: true, role: true } },
+      },
+    });
 
-    const populated = await SmsTemplate.findById(template._id)
-      .populate('createdBy', 'name email role')
-      .populate('updatedBy', 'name email role');
-    return populated!;
+    return serializeSmsTemplate(updated);
   }
 
   static async deleteTemplate(id: string, actor: SmsActor): Promise<{ id: string; name: string }> {
     if (!['admin', 'manager', 'officer'].includes(actor.role)) {
       throw new AppError('Your role does not have permission to delete SMS templates.', 403);
     }
-    if (!mongoose.Types.ObjectId.isValid(id)) {
+    if (!isValidId(id)) {
       throw new AppError('Invalid SMS template identifier.', 400);
     }
 
-    const template = await SmsTemplate.findById(id);
+    const template = await prisma.smsTemplate.findUnique({ where: { id } });
     if (!template) {
       throw new AppError('SMS template not found.', 404);
     }
 
-    if (
-      actor.role === 'officer' &&
-      (!template.createdBy || String(template.createdBy) !== actor.userId)
-    ) {
+    if (actor.role === 'officer' && (!template.createdById || template.createdById !== actor.userId)) {
       throw new AppError('Officers can only delete SMS templates they created.', 403);
     }
 
-    const name = template.name;
-    await template.deleteOne();
-    return { id, name };
+    await prisma.smsTemplate.delete({ where: { id } });
+    return { id, name: template.name };
   }
 }

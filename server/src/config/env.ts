@@ -7,7 +7,7 @@ dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   PORT: z.coerce.number().default(5050),
-  MONGODB_URI: z.string().default('mongodb://127.0.0.1:27017/odg_marketing_hub'),
+  DATABASE_URL: z.string().trim().default(''),
   USE_IN_MEMORY_DB_FALLBACK: z
     .string()
     .default('true')
