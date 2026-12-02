@@ -6,7 +6,14 @@ dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
-  PORT: z.coerce.number().default(5050),
+  PORT: z
+    .union([z.string(), z.number()])
+    .default(5050)
+    .transform((val) => {
+      const trimmed = String(val).trim();
+      if (!trimmed) return 5050;
+      return /^\d+$/.test(trimmed) ? Number(trimmed) : trimmed;
+    }),
   DATABASE_URL: z.string().trim().default(''),
   USE_IN_MEMORY_DB_FALLBACK: z
     .string()

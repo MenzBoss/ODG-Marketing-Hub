@@ -9,9 +9,14 @@ async function bootstrap() {
     await connectDatabase();
     await ensureFoundationSeed();
 
-    const server = app.listen(env.PORT, () => {
-      logger.info(`ODG Marketing Hub API Server running on http://localhost:${env.PORT}/api/v1`);
-    });
+    const onListening = () => {
+      logger.info(`ODG Marketing Hub API Server running on port/socket ${env.PORT} (/api/v1)`);
+    };
+
+    const server =
+      typeof env.PORT === 'number'
+        ? app.listen(env.PORT, onListening)
+        : app.listen(env.PORT, onListening);
 
     const shutdown = () => {
       logger.info('Shutting down server...');
