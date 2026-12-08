@@ -16,6 +16,7 @@ import { AppError } from '../utils/AppError';
 import {
   calculateSmsMetrics,
   normalizeGhanaPhone,
+  parseDateRangeBound,
   SENDER_ID_REGEX,
 } from '../validators/sms.validator';
 
@@ -722,6 +723,8 @@ export class SmsService {
       mode?: string;
       sendType?: string;
       search?: string;
+      startDate?: string;
+      endDate?: string;
       page?: string | number;
       limit?: string | number;
     },
@@ -755,6 +758,26 @@ export class SmsService {
     }
     if (query.sendType && ['single', 'bulk'].includes(query.sendType)) {
       where.sendType = query.sendType;
+    }
+
+    if (query.startDate || query.endDate) {
+      const start = query.startDate ? parseDateRangeBound(query.startDate, 'start') : null;
+      const end = query.endDate ? parseDateRangeBound(query.endDate, 'end') : null;
+
+      if (query.startDate && !start) {
+        throw new AppError('Invalid startDate parameter.', 400);
+      }
+      if (query.endDate && !end) {
+        throw new AppError('Invalid endDate parameter.', 400);
+      }
+      if (start && end && start.getTime() > end.getTime()) {
+        throw new AppError('endDate must be on or after startDate.', 400);
+      }
+
+      where.createdAt = {
+        ...(start ? { gte: start } : {}),
+        ...(end ? { lte: end } : {}),
+      };
     }
 
     if (query.search && String(query.search).trim()) {
@@ -817,6 +840,52 @@ export class SmsService {
         total,
         totalPages: Math.ceil(total / limit) || 1,
       },
+    };
+  }
+
+  static async deleteMessagesByDateRange(
+    input: {
+      startDate: string;
+      endDate: string;
+      status?: string;
+    },
+    actor: SmsActor
+  ) {
+    if (!['admin', 'manager'].includes(actor.role)) {
+      throw new AppError('Only admins and marketing managers can delete SMS history.', 403);
+    }
+
+    const start = parseDateRangeBound(input.startDate, 'start');
+    const end = parseDateRangeBound(input.endDate, 'end');
+    if (!start || !end) {
+      throw new AppError('Both valid startDate and endDate are required.', 400);
+    }
+    if (start.getTime() > end.getTime()) {
+      throw new AppError('End date must be on or after the start date.', 400);
+    }
+
+    const where: Prisma.SmsMessageWhereInput = {
+      createdAt: {
+        gte: start,
+        lte: end,
+      },
+    };
+
+    const statusFilter =
+      input.status && ['sent', 'simulated', 'failed'].includes(input.status)
+        ? input.status
+        : null;
+    if (statusFilter) {
+      where.status = statusFilter;
+    }
+
+    const result = await prisma.smsMessage.deleteMany({ where });
+
+    return {
+      deletedCount: result.count,
+      startDate: start.toISOString(),
+      endDate: end.toISOString(),
+      status: statusFilter,
     };
   }
 

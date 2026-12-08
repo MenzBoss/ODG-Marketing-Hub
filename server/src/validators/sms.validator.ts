@@ -167,3 +167,52 @@ export const updateSmsTemplateSchema = createSmsTemplateSchema.partial().refine(
     message: 'Provide at least one field to update',
   }
 );
+
+const DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Parses a YYYY-MM-DD calendar date (expanded inclusively to UTC start/end of day)
+ * or a full ISO-8601 datetime string into a valid Date, returning null if invalid.
+ */
+export function parseDateRangeBound(raw: string, bound: 'start' | 'end'): Date | null {
+  const value = String(raw || '').trim();
+  if (!value) return null;
+
+  if (DATE_ONLY_REGEX.test(value)) {
+    const suffix = bound === 'start' ? 'T00:00:00.000Z' : 'T23:59:59.999Z';
+    const d = new Date(`${value}${suffix}`);
+    if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== value) {
+      return null;
+    }
+    return d;
+  }
+
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+export const deleteSmsHistoryByDateSchema = z
+  .object({
+    startDate: z
+      .string()
+      .trim()
+      .min(1, 'Start date is required')
+      .refine((v) => parseDateRangeBound(v, 'start') !== null, 'Invalid start date'),
+    endDate: z
+      .string()
+      .trim()
+      .min(1, 'End date is required')
+      .refine((v) => parseDateRangeBound(v, 'end') !== null, 'Invalid end date'),
+    status: z.enum(['sent', 'simulated', 'failed']).optional().or(z.literal('')),
+  })
+  .refine(
+    (data) => {
+      const start = parseDateRangeBound(data.startDate, 'start');
+      const end = parseDateRangeBound(data.endDate, 'end');
+      return Boolean(start && end && start.getTime() <= end.getTime());
+    },
+    {
+      message: 'End date must be on or after the start date',
+      path: ['endDate'],
+    }
+  );

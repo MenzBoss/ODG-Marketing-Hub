@@ -27,6 +27,37 @@ export class SmsController {
     }
   }
 
+  static async deleteMessagesByDateRange(req: Request, res: Response, next: NextFunction) {
+    try {
+      const result = await SmsService.deleteMessagesByDateRange(req.body, {
+        userId: req.user!.userId,
+        name: req.user!.name,
+        email: req.user!.email,
+        role: req.user!.role,
+      });
+
+      if (result.deletedCount > 0) {
+        const statusPart = result.status ? ` (status: ${result.status})` : '';
+        await logAudit({
+          req,
+          action: 'DELETE',
+          entityType: 'SmsMessage',
+          description: `Deleted ${result.deletedCount} SMS history record(s) from ${result.startDate.slice(0, 10)} to ${result.endDate.slice(0, 10)}${statusPart}`,
+        });
+      }
+
+      return sendSuccess(
+        res,
+        result,
+        result.deletedCount > 0
+          ? `Deleted ${result.deletedCount} SMS history record(s)`
+          : 'No SMS messages matched the selected date range'
+      );
+    } catch (err) {
+      next(err);
+    }
+  }
+
   static async sendSingle(req: Request, res: Response, next: NextFunction) {
     try {
       const sms = await SmsService.sendSingleSms(req.body, {

@@ -403,4 +403,130 @@ describe('Phase 6: Hubtel Customer SMS (1-to-1, Bulk, RBAC & Activity Auto-Loggi
     expect(afterDeleteAll.status).toBe(200);
     expect(afterDeleteAll.body.data).toHaveLength(0);
   });
+
+  it('DELETE /api/v1/sms/messages deletes SMS history by date range with RBAC, status filter, and audit logging', async () => {
+    const adminUser = await prisma.user.findUnique({ where: { email: 'admin@odgmarketing.com' } });
+    const activitiesBefore = await prisma.activity.count({ where: { type: 'sms' } });
+
+    const [janSent, febSim, marFailed] = await Promise.all([
+      prisma.smsMessage.create({
+        data: {
+          leadId: kofiLeadId,
+          recipientName: 'Jan Customer',
+          recipientPhone: '0241000001',
+          msisdn: '233241000001',
+          senderId: 'ODG',
+          content: 'January sent SMS',
+          segments: 1,
+          encoding: 'GSM-7',
+          sendType: 'single',
+          provider: 'hubtel',
+          mode: 'live',
+          status: 'sent',
+          sentById: adminUser!.id,
+          createdAt: new Date('2025-01-10T10:00:00.000Z'),
+        },
+      }),
+      prisma.smsMessage.create({
+        data: {
+          leadId: kofiLeadId,
+          recipientName: 'Feb Customer',
+          recipientPhone: '0241000002',
+          msisdn: '233241000002',
+          senderId: 'ODG',
+          content: 'February simulated SMS',
+          segments: 1,
+          encoding: 'GSM-7',
+          sendType: 'single',
+          provider: 'hubtel',
+          mode: 'sandbox',
+          status: 'simulated',
+          sentById: adminUser!.id,
+          createdAt: new Date('2025-02-15T14:30:00.000Z'),
+        },
+      }),
+      prisma.smsMessage.create({
+        data: {
+          leadId: abenaLeadId,
+          recipientName: 'Mar Customer',
+          recipientPhone: '0241000003',
+          msisdn: '233241000003',
+          senderId: 'ODG',
+          content: 'March failed SMS',
+          segments: 1,
+          encoding: 'GSM-7',
+          sendType: 'single',
+          provider: 'hubtel',
+          mode: 'live',
+          status: 'failed',
+          sentById: adminUser!.id,
+          createdAt: new Date('2025-03-20T09:00:00.000Z'),
+        },
+      }),
+    ]);
+
+    // 1. GET /sms/messages date-range filter returns only messages in Jan–Feb 2025
+    const rangeList = await request(app)
+      .get('/api/v1/sms/messages')
+      .query({ startDate: '2025-01-01', endDate: '2025-02-28' })
+      .set('Authorization', `Bearer ${managerToken}`);
+    expect(rangeList.status).toBe(200);
+    expect(rangeList.body.data.summary.totalMessages).toBe(2);
+
+    // Invalid / reversed date range query rejected with 400
+    const badRangeQuery = await request(app)
+      .get('/api/v1/sms/messages')
+      .query({ startDate: '2025-03-01', endDate: '2025-01-01' })
+      .set('Authorization', `Bearer ${managerToken}`);
+    expect(badRangeQuery.status).toBe(400);
+
+    // 2. Officer is blocked from deleting SMS history (403)
+    const officerDel = await request(app)
+      .delete('/api/v1/sms/messages')
+      .set('Authorization', `Bearer ${kofiToken}`)
+      .send({ startDate: '2025-01-01', endDate: '2025-02-28' });
+    expect(officerDel.status).toBe(403);
+
+    // 3. Reversed date range in DELETE body fails validation (422)
+    const reversedDel = await request(app)
+      .delete('/api/v1/sms/messages')
+      .set('Authorization', `Bearer ${managerToken}`)
+      .send({ startDate: '2025-02-28', endDate: '2025-01-01' });
+    expect(reversedDel.status).toBe(422);
+
+    // 4. Manager deletes only simulated messages in Jan–Feb 2025
+    const delSim = await request(app)
+      .delete('/api/v1/sms/messages')
+      .set('Authorization', `Bearer ${managerToken}`)
+      .send({ startDate: '2025-01-01', endDate: '2025-02-28', status: 'simulated' });
+    expect(delSim.status).toBe(200);
+    expect(delSim.body.data.deletedCount).toBe(1);
+
+    expect(await prisma.smsMessage.findUnique({ where: { id: febSim.id } })).toBeNull();
+    expect(await prisma.smsMessage.findUnique({ where: { id: janSent.id } })).not.toBeNull();
+    expect(await prisma.smsMessage.findUnique({ where: { id: marFailed.id } })).not.toBeNull();
+
+    // 5. Admin deletes remaining messages in Jan–Feb 2025 (all statuses); March stays intact
+    const delAllJanFeb = await request(app)
+      .delete('/api/v1/sms/messages')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ startDate: '2025-01-01', endDate: '2025-02-28' });
+    expect(delAllJanFeb.status).toBe(200);
+    expect(delAllJanFeb.body.data.deletedCount).toBe(1);
+
+    expect(await prisma.smsMessage.findUnique({ where: { id: janSent.id } })).toBeNull();
+    expect(await prisma.smsMessage.findUnique({ where: { id: marFailed.id } })).not.toBeNull();
+
+    // Lead CRM SMS activities remain completely untouched
+    const activitiesAfter = await prisma.activity.count({ where: { type: 'sms' } });
+    expect(activitiesAfter).toBe(activitiesBefore);
+
+    // Audit log recorded the deletion
+    const auditEntry = await prisma.auditLog.findFirst({
+      where: { action: 'DELETE', entityType: 'SmsMessage' },
+      orderBy: { createdAt: 'desc' },
+    });
+    expect(auditEntry).not.toBeNull();
+    expect(auditEntry!.description).toContain('Deleted 1 SMS history record(s)');
+  });
 });

@@ -5,6 +5,7 @@ import { authorizeRoles } from '../middlewares/rbac';
 import { validateRequest } from '../middlewares/validate';
 import {
   createSmsTemplateSchema,
+  deleteSmsHistoryByDateSchema,
   previewBulkSmsSchema,
   sendBulkSmsSchema,
   sendSingleSmsSchema,
@@ -17,6 +18,12 @@ router.use(authenticate);
 
 router.get('/status', SmsController.getStatus);
 router.get('/messages', SmsController.listMessages);
+router.delete(
+  '/messages',
+  authorizeRoles('admin', 'manager'),
+  validateRequest({ body: deleteSmsHistoryByDateSchema }),
+  SmsController.deleteMessagesByDateRange
+);
 
 router.get('/templates', SmsController.listTemplates);
 router.post(
